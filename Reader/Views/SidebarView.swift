@@ -26,17 +26,27 @@ struct SidebarView: View {
                     }
                     .tag(SidebarItem.folder(folder.id))
                     .contextMenu {
-                        placeholderMenu
+                        Button("刷新此文件夹") {
+                            appState.refresh(only: appState.feeds(in: folder.id).map(\.id))
+                        }
                     }
 
-                    ForEach(feeds(in: folder.id)) { feed in
+                    ForEach(appState.feeds(in: folder.id)) { feed in
                         feedRow(feed)
                             .padding(.leading, 8)
                             .tag(SidebarItem.feed(feed.id))
                             .contextMenu {
-                                placeholderMenu
+                                feedMenu(feed)
                             }
                     }
+                }
+
+                ForEach(appState.ungroupedFeeds) { feed in
+                    feedRow(feed)
+                        .tag(SidebarItem.feed(feed.id))
+                        .contextMenu {
+                            feedMenu(feed)
+                        }
                 }
             }
         }
@@ -70,10 +80,6 @@ struct SidebarView: View {
         )
     }
 
-    private func feeds(in folderID: UUID) -> [Feed] {
-        appState.feeds.filter { $0.folderID == folderID }
-    }
-
     private func countLabel(_ title: String, count: Int, zeroHidden: Bool = false) -> some View {
         HStack {
             Text(title)
@@ -94,6 +100,11 @@ struct SidebarView: View {
             SourceBadge(feed: feed)
             Text(feed.title)
                 .lineLimit(1)
+            if feed.lastError != nil {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(.secondary)
+                    .help(feed.lastError ?? "刷新失败")
+            }
             Spacer(minLength: 8)
             let unread = appState.unreadCount(forFeed: feed.id)
             if unread > 0 {
@@ -106,9 +117,13 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private var placeholderMenu: some View {
-        Button("刷新") {}
-            .disabled(true)
+    private func feedMenu(_ feed: Feed) -> some View {
+        Button("刷新") {
+            appState.refresh(only: [feed.id])
+        }
+        if let error = feed.lastError, !error.isEmpty {
+            Text(error)
+        }
         Button("编辑…") {}
             .disabled(true)
         Button("取消订阅…") {}

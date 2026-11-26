@@ -60,10 +60,14 @@ struct Feed: Identifiable, Hashable, Sendable {
     let id: UUID
     var folderID: UUID?
     var title: String
+    var feedURL: String = ""
+    var siteURL: String = ""
     var monogram: String
     var colorRed: Double
     var colorGreen: Double
     var colorBlue: Double
+    var lastRefreshedAt: Date? = nil
+    var lastError: String? = nil
 
     var badgeColor: Color {
         Color(red: colorRed, green: colorGreen, blue: colorBlue)
@@ -89,6 +93,7 @@ struct ArticleBlock: Identifiable, Hashable, Sendable {
         case quote(String)
         case bullets([String])
         case cover(MockCover)
+        case image(url: String, caption: String)
     }
 
     let id: UUID
@@ -101,6 +106,7 @@ struct Article: Identifiable, Hashable, Sendable {
     var title: String
     var author: String
     var publishedAt: Date
+    var url: String = ""
     var excerpt: String
     var blocks: [ArticleBlock]
     var isUnread: Bool
@@ -117,6 +123,8 @@ struct Article: Identifiable, Hashable, Sendable {
                 parts.append(contentsOf: items)
             case .cover(let cover):
                 parts.append(cover.caption)
+            case .image(_, let caption):
+                parts.append(caption)
             }
         }
         return parts.joined(separator: " ")

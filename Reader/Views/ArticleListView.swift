@@ -63,8 +63,12 @@ struct ArticleListView: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(article.title, forType: .string)
         }
-        Button("在浏览器中打开") {}
-            .disabled(true)
+        Button("在浏览器中打开") {
+            if let url = URL(string: article.url), !article.url.isEmpty {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        .disabled(article.url.isEmpty)
     }
 }
 

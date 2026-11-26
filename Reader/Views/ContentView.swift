@@ -23,9 +23,13 @@ struct ContentView: View {
         }
         .onAppear {
             appState.columnVisibility = .all
+            appState.startLibrary()
         }
         .onChange(of: appState.searchText) {
             appState.revealSelectedArticle()
+        }
+        .onChange(of: appState.selectedArticleID) {
+            appState.noteSelectionChanged()
         }
         .frame(minWidth: 900, minHeight: 560)
     }
@@ -34,7 +38,7 @@ struct ContentView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
-                appState.simulateRefresh()
+                appState.refresh()
             } label: {
                 if appState.isRefreshing {
                     ProgressView()
@@ -43,7 +47,7 @@ struct ContentView: View {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
             }
-            .help("刷新（当前为模拟数据）")
+            .help("刷新订阅源")
             .disabled(appState.isRefreshing)
 
             Button {

@@ -107,6 +107,8 @@ struct ArticleReaderView: View {
                     }
                 }
             }
+        case .image(let url, let caption):
+            ArticleImageBlock(url: url, caption: caption)
         }
     }
 }

@@ -19,6 +19,14 @@
 		A1B2C3D4E5F6080000000033 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000032 /* Components.swift */; };
 		A1B2C3D4E5F6080000000035 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000034 /* Theme.swift */; };
 		A1B2C3D4E5F6080000000037 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000036 /* Assets.xcassets */; };
+		A1B2C3D4E5F6080000000041 /* Database.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000040 /* Database.swift */; };
+		A1B2C3D4E5F6080000000043 /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000042 /* LibraryStore.swift */; };
+		A1B2C3D4E5F6080000000045 /* StableID.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000044 /* StableID.swift */; };
+		A1B2C3D4E5F6080000000047 /* OPMLParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000046 /* OPMLParser.swift */; };
+		A1B2C3D4E5F6080000000049 /* HTMLContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000048 /* HTMLContent.swift */; };
+		A1B2C3D4E5F608000000004B /* FeedParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004A /* FeedParser.swift */; };
+		A1B2C3D4E5F608000000004D /* FeedRefreshService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */; };
+		A1B2C3D4E5F608000000004F /* NetNewsWire.opml in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004E /* NetNewsWire.opml */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +44,15 @@
 		A1B2C3D4E5F6080000000034 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000036 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000038 /* Reader.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Reader.entitlements; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000040 /* Database.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Database.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000042 /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000044 /* StableID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableID.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000046 /* OPMLParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OPMLParser.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000048 /* HTMLContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLContent.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F608000000004A /* FeedParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedParser.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedRefreshService.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F608000000004E /* NetNewsWire.opml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = NetNewsWire.opml; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000050 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -73,8 +90,12 @@
 				A1B2C3D4E5F6080000000034 /* Theme.swift */,
 				A1B2C3D4E5F6080000000007 /* Models */,
 				A1B2C3D4E5F6080000000008 /* Views */,
+				A1B2C3D4E5F6080000000051 /* Persistence */,
+				A1B2C3D4E5F6080000000052 /* Feeds */,
+				A1B2C3D4E5F6080000000053 /* Resources */,
 				A1B2C3D4E5F6080000000036 /* Assets.xcassets */,
 				A1B2C3D4E5F6080000000038 /* Reader.entitlements */,
+				A1B2C3D4E5F6080000000050 /* Info.plist */,
 			);
 			path = Reader;
 			sourceTree = "<group>";
@@ -99,6 +120,35 @@
 				A1B2C3D4E5F6080000000032 /* Components.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6080000000051 /* Persistence */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6080000000040 /* Database.swift */,
+				A1B2C3D4E5F6080000000042 /* LibraryStore.swift */,
+				A1B2C3D4E5F6080000000044 /* StableID.swift */,
+			);
+			path = Persistence;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6080000000052 /* Feeds */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6080000000046 /* OPMLParser.swift */,
+				A1B2C3D4E5F6080000000048 /* HTMLContent.swift */,
+				A1B2C3D4E5F608000000004A /* FeedParser.swift */,
+				A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */,
+			);
+			path = Feeds;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6080000000053 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F608000000004E /* NetNewsWire.opml */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -161,6 +211,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1B2C3D4E5F6080000000037 /* Assets.xcassets in Resources */,
+				A1B2C3D4E5F608000000004F /* NetNewsWire.opml in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -182,6 +233,13 @@
 				A1B2C3D4E5F608000000002F /* ArticleReaderView.swift in Sources */,
 				A1B2C3D4E5F6080000000031 /* SettingsView.swift in Sources */,
 				A1B2C3D4E5F6080000000033 /* Components.swift in Sources */,
+				A1B2C3D4E5F6080000000041 /* Database.swift in Sources */,
+				A1B2C3D4E5F6080000000043 /* LibraryStore.swift in Sources */,
+				A1B2C3D4E5F6080000000045 /* StableID.swift in Sources */,
+				A1B2C3D4E5F6080000000047 /* OPMLParser.swift in Sources */,
+				A1B2C3D4E5F6080000000049 /* HTMLContent.swift in Sources */,
+				A1B2C3D4E5F608000000004B /* FeedParser.swift in Sources */,
+				A1B2C3D4E5F608000000004D /* FeedRefreshService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -321,6 +379,7 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Reader/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "阅读器";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.news";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026";
@@ -357,6 +416,7 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Reader/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "阅读器";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.news";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026";

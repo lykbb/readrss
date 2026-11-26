@@ -55,7 +55,7 @@ struct ReaderCommands: Commands {
 
         CommandMenu("阅读") {
             Button("刷新") {
-                appState.simulateRefresh()
+                appState.refresh()
             }
             .keyboardShortcut("r", modifiers: .command)
 
@@ -101,24 +101,55 @@ struct ReaderCommands: Commands {
 enum LaunchScreenshot {
     @MainActor
     static func captureIfRequested(appState: AppState, scheme: ColorScheme?) {
-        guard let nameIndex = CommandLine.arguments.firstIndex(of: "--screenshot-name"),
-              CommandLine.arguments.indices.contains(nameIndex + 1) else {
-            return
-        }
-        let fileName = CommandLine.arguments[nameIndex + 1]
+        let jobs = requestedShots(defaultScheme: scheme ?? .light)
+        guard !jobs.isEmpty else { return }
         let shouldQuit = CommandLine.arguments.contains("--quit-after-screenshot")
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(800))
-            do {
-                let url = try render(appState: appState, scheme: scheme ?? .light, name: fileName)
-                FileHandle.standardError.write(Data("screenshot written: \(url.path)\n".utf8))
-            } catch {
-                FileHandle.standardError.write(Data("screenshot failed: \(error)\n".utf8))
+            appState.startLibrary()
+            let deadline = Date().addingTimeInterval(240)
+            while Date() < deadline {
+                if appState.isLibraryReady && !appState.isRefreshing {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if appState.isLibraryReady && !appState.isRefreshing { break }
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            appState.revealSelectedArticle()
+            try? await Task.sleep(for: .milliseconds(400))
+            let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            appState.writeRefreshReport(to: folder.appendingPathComponent("refresh-report.json"))
+            FileHandle.standardError.write(Data("refresh report written\n".utf8))
+            for job in jobs {
+                do {
+                    let url = try render(appState: appState, scheme: job.scheme, name: job.name)
+                    FileHandle.standardError.write(Data("screenshot written: \(url.path)\n".utf8))
+                } catch {
+                    FileHandle.standardError.write(Data("screenshot failed: \(error)\n".utf8))
+                }
             }
             if shouldQuit {
                 NSApp.terminate(nil)
             }
         }
+    }
+
+    private static func requestedShots(defaultScheme: ColorScheme) -> [(scheme: ColorScheme, name: String)] {
+        var jobs: [(ColorScheme, String)] = []
+        if let index = CommandLine.arguments.firstIndex(of: "--screenshot-light"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            jobs.append((.light, CommandLine.arguments[index + 1]))
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--screenshot-dark"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            jobs.append((.dark, CommandLine.arguments[index + 1]))
+        }
+        if jobs.isEmpty,
+           let index = CommandLine.arguments.firstIndex(of: "--screenshot-name"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            jobs.append((defaultScheme, CommandLine.arguments[index + 1]))
+        }
+        return jobs
     }
 
     @MainActor
@@ -192,7 +223,7 @@ struct SnapshotScene: View {
             Image(systemName: "sidebar.left")
                 .foregroundStyle(.secondary)
 
-            Text("今天")
+            SnapshotChromeTitle()
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
 
@@ -221,6 +252,14 @@ struct SnapshotScene: View {
     }
 }
 
+private struct SnapshotChromeTitle: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        Text(appState.currentTitle)
+    }
+}
+
 private struct SnapshotSidebar: View {
     @Environment(AppState.self) private var appState
 
@@ -246,9 +285,12 @@ private struct SnapshotSidebar: View {
                             hideZero: true,
                             selected: appState.selection == .folder(folder.id)
                         )
-                        ForEach(appState.feeds.filter { $0.folderID == folder.id }) { feed in
+                        ForEach(appState.feeds(in: folder.id)) { feed in
                             feedRow(feed, selected: appState.selection == .feed(feed.id))
                         }
+                    }
+                    ForEach(appState.ungroupedFeeds) { feed in
+                        feedRow(feed, selected: appState.selection == .feed(feed.id), indented: false)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -300,12 +342,17 @@ private struct SnapshotSidebar: View {
         }
     }
 
-    private func feedRow(_ feed: Feed, selected: Bool) -> some View {
+    private func feedRow(_ feed: Feed, selected: Bool, indented: Bool = true) -> some View {
         HStack(spacing: 8) {
             SourceBadge(feed: feed)
             Text(feed.title)
                 .font(.system(size: 13))
                 .lineLimit(1)
+            if feed.lastError != nil {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.secondary)
+            }
             Spacer(minLength: 6)
             let unread = appState.unreadCount(forFeed: feed.id)
             if unread > 0 {
@@ -316,7 +363,7 @@ private struct SnapshotSidebar: View {
             }
         }
         .foregroundStyle(selected ? Color.white : Color.primary)
-        .padding(.leading, 16)
+        .padding(.leading, indented ? 16 : 8)
         .padding(.trailing, 8)
         .padding(.vertical, 6)
         .background {
@@ -345,7 +392,7 @@ private struct SnapshotArticleList: View {
                 EmptyPane(message: "这个列表里还没有文章")
             } else {
                 VStack(spacing: 0) {
-                        ForEach(appState.visibleArticles) { article in
+                        ForEach(Array(appState.visibleArticles.prefix(10))) { article in
                             ArticleRow(
                                 article: article,
                                 feed: appState.feed(for: article.feedID),
@@ -403,7 +450,7 @@ private struct SnapshotReader: View {
                     .padding(.bottom, 16)
 
                 VStack(alignment: .leading, spacing: size.paragraphSpacing) {
-                    ForEach(article.blocks) { block in
+                    ForEach(Array(article.blocks.prefix(8))) { block in
                         blockView(block)
                     }
                 }
@@ -469,6 +516,8 @@ private struct SnapshotReader: View {
                     }
                 }
             }
+        case .image(_, let caption):
+            SnapshotImageBlock(caption: caption)
         }
     }
 }

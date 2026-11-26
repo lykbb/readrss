@@ -129,6 +129,9 @@ enum DisplayDate {
     private static let locale = Locale(identifier: "zh_CN")
 
     static func list(_ date: Date, now: Date = .now) -> String {
+        if date.timeIntervalSince1970 < 1 {
+            return "日期未知"
+        }
         let calendar = Calendar.current
         let formatter = DateFormatter()
         formatter.locale = locale
@@ -147,6 +150,9 @@ enum DisplayDate {
     }
 
     static func reader(_ date: Date) -> String {
+        if date.timeIntervalSince1970 < 1 {
+            return "日期未知"
+        }
         let formatter = DateFormatter()
         formatter.locale = locale
         formatter.dateFormat = "yyyy年M月d日 HH:mm"
