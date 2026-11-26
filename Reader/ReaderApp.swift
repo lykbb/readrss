@@ -157,12 +157,14 @@ struct SnapshotScene: View {
         VStack(spacing: 0) {
             snapshotChrome
             Divider()
-            HStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
                 SnapshotSidebar()
                     .frame(width: 220)
+                    .frame(maxHeight: .infinity, alignment: .top)
                 Divider()
                 SnapshotArticleList()
                     .frame(width: 340)
+                    .frame(maxHeight: .infinity, alignment: .top)
                 Divider()
                 SnapshotReader()
             }

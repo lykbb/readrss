@@ -41,12 +41,14 @@ struct ArticleReaderView: View {
                         }
                     }
                 }
-                .frame(maxWidth: ReaderTheme.readerMaxWidth, alignment: .leading)
+                .frame(maxWidth: ReaderTheme.readerMaxWidth, alignment: .topLeading)
                 .padding(.horizontal, ReaderTheme.readerHorizontalPadding)
                 .padding(.top, ReaderTheme.readerTopPadding)
                 .padding(.bottom, 56)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
+            .defaultScrollAnchor(.top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color(nsColor: .textBackgroundColor))
         } else {
             EmptyPane(message: "选择一篇文章开始阅读")
