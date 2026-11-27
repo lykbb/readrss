@@ -2,6 +2,7 @@
 .derivedData/
 DerivedData/
 build/
+Build/
 *.xcuserstate
 xcuserdata/
 *.moved-aside
@@ -19,12 +20,14 @@ xcuserdata/
 *.ipa
 *.dSYM.zip
 *.dSYM
+*.xcresult
 timeline.xctimeline
 playground.xcworkspace
 
 # Swift / SPM
 .build/
 .swiftpm/
+# Keep resolved package pins if they appear later, but ignore local SPM scratch.
 
 # OS
 .DS_Store
@@ -32,5 +35,44 @@ playground.xcworkspace
 .LSOverride
 ._*
 
+# Secrets, environment, and BYOK key material
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+*.cer
+AuthKey_*.p8
+secrets/
+.secret
+credentials.json
+**/id_rsa
+**/id_ed25519
+
+# Local user library / data (do not ship personal databases or subscription copies)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+Reader/Resources/NetNewsWire.opml
+docs/imports/*.opml
+
+# Process copies and tool caches
+.cache/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.node/
+node_modules/
+.idea/
+.vscode/
+.grokbot/
+agent-tools/
+
 # Temporary
 *.log
+*.tmp
+*~

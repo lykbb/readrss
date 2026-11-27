@@ -3,7 +3,7 @@
 本文档约束后续在本仓库中工作的开发者与编程代理。所有生成资料必须落在本项目文件夹内。
 
 工作目录：`/Users/lyk/Project/macos-ai-reader`  
-当前应用名「阅读器」、工程与 target 名 `Reader` 是临时工作名，正式品牌名留给项目所有者决定。不要擅自改成其他名字，也不要把临时英文名写进界面。
+公开产品名是 Readrss，公开仓库是 [https://github.com/lykbb/readrss](https://github.com/lykbb/readrss)。本机文件夹名、工程与 target 名 `Reader`、界面显示名「阅读器」、以及 bundle id `dev.local.Reader` 保持不变。不要擅自改这些名字，也不要把其他英文名写进界面。
 
 ## 产品原则
 
@@ -44,7 +44,7 @@
 - 未实际引入的依赖不要写死版本号，文档中标为「待下一阶段核对」。
 - 不得虚构系统或第三方接口。编写前核对本机 Xcode 与 Swift 版本。
 - 不要安装非必要软件。若缺少工程生成工具，手写可用的 Xcode 工程即可。
-- 不要改动本仓库以外的用户项目，不要添加远程仓库，不要推送。
+- 不要改动本仓库以外的用户项目。官方远程仓库是 `https://github.com/lykbb/readrss`；不要另加远程或推送到其他仓库，除非所有者明确要求。
 - 临时文件只可写到 `/Users/lyk/.grokbot` 或本项目内。不要写到用户家目录顶层，也不要写 `/Users/lyk/agent-tools`。
 - DerivedData 放在本项目 `.derivedData` 或 `/Users/lyk/.grokbot/macos-ai-reader-derived`。
 
