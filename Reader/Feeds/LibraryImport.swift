@@ -251,12 +251,44 @@ enum WebPageExtractor {
             ("article-body", attributeBlocks(html, idOrClassOrRole: "article-body")),
             ("article-text", attributeBlocks(html, idOrClassOrRole: "article-text")),
             ("rich-content", attributeBlocks(html, idOrClassOrRole: "rich-content")),
+            ("blog-content", attributeBlocks(html, idOrClassOrRole: "blog-content")),
+            ("topic_content", attributeBlocks(html, idOrClassOrRole: "topic_content")),
+            ("post-body", attributeBlocks(html, idOrClassOrRole: "post-body")),
+            ("postbody", attributeBlocks(html, idOrClassOrRole: "postbody")),
+            ("markdown-content", attributeBlocks(html, idOrClassOrRole: "markdown-content")),
             ("content", attributeBlocks(html, idOrClassOrRole: "content"))
         ].flatMap { name, blocks in blocks.map { (name, $0) } }
 
+        let tight: Set<String> = [
+            "entry-content", "post-content", "topic-content", "markdown-body",
+            "post_content", "article-content", "article-body", "article-text", "rich-content",
+            "blog-content", "topic_content", "markdown-content"
+        ]
+        let usable = candidates.filter { _, html in
+            !HTMLContent.plainText(from: html).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || HTMLContent.imageCount(in: html) > 0
+        }
+        let preferred = usable.filter { tight.contains($0.0) }
+        if !preferred.isEmpty {
+            // 同名正文容器可能出现多次（例如论坛主帖与回复）。用该名称第一次出现的块，避免把回帖或整页导航当成正文。
+            let grouped = Dictionary(grouping: preferred, by: { $0.0 })
+            var bestName: String?
+            var bestNameScore = 0
+            for (name, blocks) in grouped {
+                guard let first = blocks.first else { continue }
+                let score = contentScore(name: name, html: first.1)
+                if score > bestNameScore {
+                    bestNameScore = score
+                    bestName = name
+                }
+            }
+            if let bestName, let first = grouped[bestName]?.first {
+                return first.1
+            }
+        }
         var best: String?
         var bestScore = 80
-        for (name, block) in candidates {
+        for (name, block) in usable {
             let score = contentScore(name: name, html: block)
             if score > bestScore {
                 bestScore = score
@@ -268,8 +300,9 @@ enum WebPageExtractor {
 
     private static func contentScore(name: String, html: String) -> Int {
         let text = HTMLContent.plainText(from: html)
-        guard text.count > 0 else { return 0 }
-        var score = text.count
+        let images = HTMLContent.imageCount(in: html)
+        guard text.count > 0 || images > 0 else { return 0 }
+        var score = text.count + images * 180
         if HTMLContent.hasStructuralMarkup(html) {
             score += 200
         }
@@ -283,7 +316,8 @@ enum WebPageExtractor {
         }
         let specific = [
             "entry-content", "post-content", "topic-content", "markdown-body",
-            "post_content", "article-content", "article-body", "article-text", "rich-content"
+            "post_content", "article-content", "article-body", "article-text", "rich-content",
+            "blog-content", "topic_content", "post-body", "postbody", "markdown-content"
         ]
         if specific.contains(name) {
             score += 240

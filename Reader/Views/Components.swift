@@ -187,8 +187,10 @@ final class ImageSession: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [String: Record] = [:]
     private var inflight: [String: Task<NSImage?, Error>] = [:]
-    private var active = 0
-    private let maxConcurrent = 4
+    private var activeVisible = 0
+    private var activePrefetch = 0
+    private let maxVisible = 4
+    private let maxPrefetch = 2
     private var failures: [String: Date] = [:]
     private var indexDirty = false
 
@@ -244,13 +246,27 @@ final class ImageSession: @unchecked Sendable {
         return image
     }
 
-    func image(for url: URL, referer: String) async throws -> NSImage? {
+    enum LoadPriority: Sendable {
+        case visible
+        case prefetch
+    }
+
+    func image(for url: URL, referer: String, priority: LoadPriority = .visible, force: Bool = false) async throws -> NSImage? {
         if let cached = cached(url) { return cached }
         let key = Self.key(for: url)
-        if isCoolingDown(key) { return nil }
-        let task = scheduledDownload(url: url, referer: referer, key: key)
+        if !force && isCoolingDown(key, priority: priority) { return nil }
+        if force { clearFailure(key) }
+        let task = scheduledDownload(url: url, referer: referer, key: key, priority: priority, force: force)
         defer { clearInflight(key) }
         return try await task.value
+    }
+
+    func retry(_ url: URL, referer: String) async throws -> NSImage? {
+        try await image(for: url, referer: referer, priority: .visible, force: true)
+    }
+
+    func clearFailure(_ url: URL) {
+        clearFailure(Self.key(for: url))
     }
 
     /// 小范围预取：调用方只应传入当前文章、最近阅读和当前列表即将看到的条目。
@@ -268,7 +284,7 @@ final class ImageSession: @unchecked Sendable {
         await withTaskGroup(of: Void.self) { group in
             for item in unique {
                 group.addTask {
-                    _ = try? await self.image(for: item.0, referer: item.1)
+                    _ = try? await self.image(for: item.0, referer: item.1, priority: .prefetch)
                 }
             }
         }
@@ -281,24 +297,35 @@ final class ImageSession: @unchecked Sendable {
         return records.values.reduce(0) { $0 + $1.bytes }
     }
 
-    private func download(url: URL, referer: String, key: String) async throws -> NSImage? {
+    private func download(url: URL, referer: String, key: String, force: Bool) async throws -> NSImage? {
+        let trimmed = referer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let result = try await fetchImageData(url: url, referer: trimmed) {
+            store(data: result.data, image: result.image, url: url, key: key)
+            return result.image
+        }
+        // 带 Referer 失败时再试一次不带 Referer，避开一部分防盗链。
+        if !trimmed.isEmpty, let result = try await fetchImageData(url: url, referer: "") {
+            store(data: result.data, image: result.image, url: url, key: key)
+            return result.image
+        }
+        noteFailure(key)
+        return nil
+    }
+
+    private func fetchImageData(url: URL, referer: String) async throws -> (data: Data, image: NSImage)? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        let trimmed = referer.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let refererURL = URL(string: trimmed), !trimmed.isEmpty {
+        if let refererURL = URL(string: referer), !referer.isEmpty {
             request.setValue(refererURL.absoluteString, forHTTPHeaderField: "Referer")
         }
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<400).contains(http.statusCode) {
-            noteFailure(key)
             return nil
         }
-        guard !data.isEmpty, let image = NSImage(data: data) else {
-            noteFailure(key)
+        guard !data.isEmpty, let image = NSImage(data: data), image.isValid, image.size.width > 0, image.size.height > 0 else {
             return nil
         }
-        store(data: data, image: image, url: url, key: key)
-        return image
+        return (data, image)
     }
 
     private func store(data: Data, image: NSImage, url: URL, key: String) {
@@ -314,7 +341,7 @@ final class ImageSession: @unchecked Sendable {
         lock.unlock()
         persistIndexIfNeeded()
         let megabytes = Double(total) / (1024 * 1024)
-        fputs(String(format: "[ArticleImage] stored bytes=%d total=%.1fMB url=%s\n", data.count, megabytes, url.absoluteString), stderr)
+        fputs("[ArticleImage] stored bytes=\(data.count) total=\(String(format: "%.1f", megabytes))MB url=\(url.absoluteString)\n", stderr)
     }
 
     private func touch(_ url: URL) {
@@ -328,6 +355,12 @@ final class ImageSession: @unchecked Sendable {
     private func noteFailure(_ key: String) {
         lock.lock()
         failures[key] = Date()
+        lock.unlock()
+    }
+
+    private func clearFailure(_ key: String) {
+        lock.lock()
+        failures.removeValue(forKey: key)
         lock.unlock()
     }
 
@@ -347,28 +380,29 @@ final class ImageSession: @unchecked Sendable {
         fputs(String(format: "[ArticleImage] evicted to %.1fMB (limit %.0fMB)\n", Double(total) / (1024 * 1024), Double(limitBytes) / (1024 * 1024)), stderr)
     }
 
-    private func scheduledDownload(url: URL, referer: String, key: String) -> Task<NSImage?, Error> {
+    private func scheduledDownload(url: URL, referer: String, key: String, priority: LoadPriority, force: Bool) -> Task<NSImage?, Error> {
         syncLock {
-            if let existing = inflight[key] {
+            if !force, let existing = inflight[key] {
                 return existing
             }
             let task = Task<NSImage?, Error> { [weak self] in
                 guard let self else { return nil }
-                await self.acquire()
-                defer { self.release() }
-                return try await self.download(url: url, referer: referer, key: key)
+                await self.acquire(priority)
+                defer { self.release(priority) }
+                return try await self.download(url: url, referer: referer, key: key, force: force)
             }
             inflight[key] = task
             return task
         }
     }
 
-    private func isCoolingDown(_ key: String) -> Bool {
+    private func isCoolingDown(_ key: String, priority: LoadPriority) -> Bool {
         syncLock {
-            if let failedAt = failures[key], Date().timeIntervalSince(failedAt) < 6 * 60 * 60 {
-                return true
-            }
-            return false
+            guard let failedAt = failures[key] else { return false }
+            let elapsed = Date().timeIntervalSince(failedAt)
+            // 预取继续遵守 6 小时冷却；正文里可见的图片 2 分钟后可自动再试，用户点重试则强制忽略。
+            let window: TimeInterval = priority == .prefetch ? 6 * 60 * 60 : 2 * 60
+            return elapsed < window
         }
     }
 
@@ -382,26 +416,39 @@ final class ImageSession: @unchecked Sendable {
         return body()
     }
 
-    private func acquire() async {
+    private func acquire(_ priority: LoadPriority) async {
         while true {
-            if tryAcquire() { return }
+            if tryAcquire(priority) { return }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
     }
 
-    private func tryAcquire() -> Bool {
+    private func tryAcquire(_ priority: LoadPriority) -> Bool {
         syncLock {
-            if active < maxConcurrent {
-                active += 1
-                return true
+            switch priority {
+            case .visible:
+                if activeVisible < maxVisible {
+                    activeVisible += 1
+                    return true
+                }
+            case .prefetch:
+                if activePrefetch < maxPrefetch {
+                    activePrefetch += 1
+                    return true
+                }
             }
             return false
         }
     }
 
-    private func release() {
+    private func release(_ priority: LoadPriority) {
         lock.lock()
-        active = max(0, active - 1)
+        switch priority {
+        case .visible:
+            activeVisible = max(0, activeVisible - 1)
+        case .prefetch:
+            activePrefetch = max(0, activePrefetch - 1)
+        }
         lock.unlock()
     }
 

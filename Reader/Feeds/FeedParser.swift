@@ -172,6 +172,7 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
     private var currentTags: [String] = []
     private var currentLinkHref = ""
     private var currentLinkRel = ""
+    private var currentMediaURLs: [String] = []
     private var insideItem = false
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
@@ -182,6 +183,7 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
             insideItem = true
             currentTitle = ""; currentLink = ""; currentGUID = ""; currentAuthor = ""
             currentDate = ""; currentSummary = ""; currentContent = ""; currentTags = []
+            currentMediaURLs = []
         }
         if !insideItem {
             let href = attributes["href"] ?? attributes["url"]
@@ -206,6 +208,11 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
                         channelLink = href
                     }
                 }
+            }
+        }
+        if insideItem, let mediaURL = mediaURL(from: name, attributes: attributes) {
+            if !currentMediaURLs.contains(mediaURL) {
+                currentMediaURLs.append(mediaURL)
             }
         }
     }
@@ -266,7 +273,8 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
         }
         if name == "item" || name == "entry" {
             let usedFull = !currentContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let html = usedFull ? currentContent : currentSummary
+            var html = usedFull ? currentContent : currentSummary
+            html = appendMediaImages(to: html, urls: currentMediaURLs)
             let title = currentTitle.isEmpty ? currentLink : currentTitle
             if !title.isEmpty || !currentLink.isEmpty {
                 let key = firstNonEmpty(currentGUID, currentLink, title)
@@ -288,6 +296,34 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
         }
         if !path.isEmpty { path.removeLast() }
         text = ""
+    }
+
+
+    private func mediaURL(from name: String, attributes: [String: String]) -> String? {
+        let url = (attributes["url"] ?? attributes["href"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return nil }
+        let type = (attributes["type"] ?? attributes["medium"] ?? "").lowercased()
+        let isImageType = type.contains("image") || type.hasPrefix("image/")
+        let looksLikeImage = url.range(of: #"(?i)\.(jpg|jpeg|png|gif|webp|avif|svg)(\?|$)"#, options: .regularExpression) != nil
+        if name == "enclosure" { return (isImageType || (type.isEmpty && looksLikeImage)) ? url : nil }
+        if name == "thumbnail" || name.hasSuffix(":thumbnail") { return url }
+        if name.hasSuffix(":content") || name == "mediacontent" {
+            return (isImageType || looksLikeImage) ? url : nil
+        }
+        if name == "content", attributes["url"] != nil, isImageType || looksLikeImage {
+            return url
+        }
+        return nil
+    }
+
+    private func appendMediaImages(to html: String, urls: [String]) -> String {
+        guard !urls.isEmpty else { return html }
+        var result = html
+        for url in urls {
+            if result.contains(url) { continue }
+            result += "<img src=\"\(url)\">"
+        }
+        return result
     }
 
     private func normalized(_ name: String) -> String {

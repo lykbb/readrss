@@ -228,28 +228,41 @@ final class LibraryStore: Sendable {
     }
 
     func loadBody(articleID: UUID) -> ArticleBodyRecord {
-        (try? database.read { db -> ArticleBodyRecord in
+        struct Row {
+            var json: String
+            var html: String?
+            var status: String
+            var source: String
+            var url: URL?
+        }
+        // 只在资料库队列上做 SQL。HTML 解析若有必要，必须在队列外进行，以免卡住主线程的已读写入。
+        let row = try? database.read { db -> Row? in
             let statement = try SQL.prepare(db, "SELECT body_json, content_status, content_source, content_html FROM article_contents WHERE article_id=?")
             defer { sqlite3_finalize(statement) }
             SQL.bind(statement, 1, articleID.uuidString)
-            guard sqlite3_step(statement) == SQLITE_ROW else { return ArticleBodyRecord.empty }
-            let json = SQL.string(statement, 0) ?? "[]"
-            let html = SQL.string(statement, 3)
-            var blocks = ArticleBlockCodec.decode(json)
-            if let html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let url = articleURL(db, articleID: articleID)
-                let parsed = HTMLContent.blocks(from: html, baseURL: url)
-                if !parsed.isEmpty {
-                    blocks = parsed
-                }
-            }
-            return ArticleBodyRecord(
-                blocks: blocks,
-                status: ArticleBodyStatus(rawValue: SQL.string(statement, 1) ?? "") ?? .unknown,
-                source: ArticleContentSource(rawValue: SQL.string(statement, 2) ?? "") ?? .rss,
-                html: html
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return Row(
+                json: SQL.string(statement, 0) ?? "[]",
+                html: SQL.string(statement, 3),
+                status: SQL.string(statement, 1) ?? "",
+                source: SQL.string(statement, 2) ?? "",
+                url: articleURL(db, articleID: articleID)
             )
-        }) ?? ArticleBodyRecord.empty
+        }
+        guard let row else { return ArticleBodyRecord.empty }
+        var blocks = ArticleBlockCodec.decode(row.json)
+        if blocks.isEmpty, let html = row.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = HTMLContent.blocks(from: html, baseURL: row.url)
+            if !parsed.isEmpty {
+                blocks = parsed
+            }
+        }
+        return ArticleBodyRecord(
+            blocks: blocks,
+            status: ArticleBodyStatus(rawValue: row.status) ?? .unknown,
+            source: ArticleContentSource(rawValue: row.source) ?? .rss,
+            html: row.html
+        )
     }
 
     private func articleURL(_ db: OpaquePointer, articleID: UUID) -> URL? {
@@ -272,6 +285,17 @@ final class LibraryStore: Sendable {
         }
     }
 
+    func markPageExtractAttempt(articleID: UUID, status: ArticleBodyStatus) {
+        try? database.write { db in
+            let statement = try SQL.prepare(db, "UPDATE article_contents SET content_status=?, content_source=? WHERE article_id=?")
+            defer { sqlite3_finalize(statement) }
+            SQL.bind(statement, 1, status.rawValue)
+            SQL.bind(statement, 2, ArticleContentSource.page.rawValue)
+            SQL.bind(statement, 3, articleID.uuidString)
+            sqlite3_step(statement)
+        }
+    }
+
         func saveExpandedBody(articleID: UUID, html: String, baseURL: URL?, status: ArticleBodyStatus) throws {
         try database.write { db in
             try Self.writeArticleContent(
@@ -288,8 +312,17 @@ final class LibraryStore: Sendable {
     }
 
     func imageResources(articleID: UUID, referer: String, limit: Int = ImageSession.imagesPerArticle) -> [(URL, String)] {
+        // 只解码已保存的 body_json，避免为预取再次解析整篇 HTML。
+        let json = (try? database.read { db -> String? in
+            let statement = try SQL.prepare(db, "SELECT body_json FROM article_contents WHERE article_id=?")
+            defer { sqlite3_finalize(statement) }
+            SQL.bind(statement, 1, articleID.uuidString)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return SQL.string(statement, 0)
+        }) ?? nil
+        guard let json else { return [] }
         var result: [(URL, String)] = []
-        for block in loadContent(articleID: articleID) {
+        for block in ArticleBlockCodec.decode(json) {
             if result.count >= limit { break }
             if case .image(let raw, _) = block.kind, let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" {
                 result.append((url, referer))

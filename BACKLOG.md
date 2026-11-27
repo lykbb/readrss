@@ -191,6 +191,26 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 
 改动文件：`Reader/Views/SidebarView.swift`、`Reader/Views/ReaderSplitView.swift`、`Reader/Views/Components.swift`、`Reader/Views/ArticleReaderView.swift`、`Reader/AppState.swift`、`Reader/Persistence/LibraryStore.swift`、`BACKLOG.md`。\n
 
+#### 图片失败状态、重试与预取优先级（2026-11-26，约 9:03 PM PST）
+
+用户反馈图片会长期停在灰色占位，失败状态不明确，也无法重试。这次沿用现有 `ArticleImages` 缓存，不改为全库预下载。
+
+根因（有资料库与实测，不是单篇文章补丁）：
+
+- 失败请求在进程内冷却 6 小时，且 `image(for:)` 直接返回空。活窗口若一直开着，失败图会一直是灰底。失败时只在灰块上画一个很小的照片图标，几乎看不出是失败，也没有重试入口。
+- 刚完成的文章切换优化会取消「收集预取地址」，但已经提交给 `ImageFetcher` 的下载不会取消，和正文可见图共用 4 路并发，连点后当前文章的图可能排在过期预取后面。
+- 只使用 `src` 的第一个可用值，容易拿到懒加载占位；`srcset` 取第一档而不是最宽档。清洗会丢掉 `<picture>` / `<source>`。`data:` 占位本身已能跳过，但管道仍不够稳。
+- 日志用 `String(format: "%s", url.absoluteString)`，在本轮练习中触发 SIGSEGV；已改掉。
+
+改法：
+
+- 失败后显示「图片加载失败，点击重试」，点击立即清除冷却并重下。超过 1 秒仍未完成才显示「正在加载图片…」，禁止无限灰块。
+- 可见图与预取分路：可见最多 4 路，预取最多 2 路。预取仍 6 小时冷却；正文可见图 2 分钟后可自动再试。
+- 先带 Referer 请求，失败后再试一次不带 Referer。成功结果仍写入现有磁盘缓存。
+- 解析时综合 `data-src` 等懒加载属性和 `srcset` 最宽候选，处理 `<picture><source>`。不引入新的图片解码库。本机 `NSImage` 可解码实测的 WebP 与 AVIF。
+
+实测（正式库，Debug 练习；未申请屏幕录制，未对活窗口做长时间点选）：本机缓存目录约 65MB / 290 个文件。抽测 PNG / AVIF / WordPress WebP 代理均可解码（AVIF 1716×1382，约 2.7 秒冷取；另两张命中缓存）。Imgur 在探测时返回 HTTP 429，这类失败现在应显示重试而不是一直灰着。未跑 Instruments，没有编造卡顿帧率。
+
 ### 联动式分栏（Cascading Resize，2026-11-26，太平洋时间约 3:53 AM PST）
 
 任务：重新梳理三栏尺寸约束与拖拽联动。编号按用户约定：1 号线为窗口左边界，2 号线为订阅栏与内容列表之间，3 号线为内容列表与正文之间，4 号线为窗口右边界。要求向左拖 3 号线时，列表未到下限只动 3 号线；列表到下限后不再被压缩，2、3 号线同步左移并压缩侧栏；侧栏到迷你下限后两条线一起停住。反向拖动应连续、自然。文章、视频和未来的文档列表共用同一套规则。
@@ -240,6 +260,20 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 改动文件：`Reader/Views/ArticleListView.swift`、`Reader/Views/SettingsView.swift`、`Reader/ReaderApp.swift`（仅截图用列表预览与同一偏好对齐）、`BACKLOG.md`。未推送。未创建项目副本。
 
 请用户在运行中的窗口确认：启动后列表为简洁模式、顶部开关可立刻显示或隐藏摘要且不重新拉取、重启后偏好仍在、标题最多两行、分隔线细而浅、右侧正文排版不受影响。无屏幕录制权限，本轮没有对活窗口做长时间点选。
+
+### 统一列表高度并移动显示模式设置（2026-11-26，太平洋时间约 7:00 PM PST）
+
+在上一轮显示模式之上，统一同一模式内的条目高度，并把切换入口从列表顶部移到设置。不改右侧正文、视频、字幕、分栏、订阅管理，也不做文章快速切换的性能优化。未打包、未发布新版本。
+
+- **简洁模式**：所有条目使用同一固定高度。标题固定预留两行（`lineLimit` 为 2，超出省略），单行标题顶部对齐，不因字少缩短行高。来源 Logo 尺寸与顶部对齐位置统一，即使暂时没有图标也保留 18 点方位。来源在左下、时间在右下。选中背景、内边距、圆角和分隔线位置一致。未读蓝点保留，已读条目同样预留圆点位置。
+- **摘要模式**：使用独立的统一高度，额外为简介预留两行空间；没有简介的条目高度仍与有简介的条目相同。
+- 行高由系统字体度量计算：用 `NSLayoutManager.defaultLineHeight` 分别取标题 13 点 Regular/Semibold 的较大值、简介 12 点、来源/时间 11 点，再乘行数并加上 Logo、行距和上下 8 点内边距。窗口缩放或拖动分栏时标题可以换行，但同一模式下条目高度不变。
+- 列表顶部的「简洁 / 摘要」分段开关已移除。选项改到 **设置 › 外观 › 文章列表样式**，界面外观（跟随系统 / 浅色 / 深色）一并放在该页。设置 › 阅读里的「列表显示摘要」开关已去掉，避免两处入口。仍使用偏好键 `articleListDisplayMode`，默认 `compact`，更改立即生效并持久化。
+- 切换样式时不改变当前选中文章。切换前记下列表中最先可见的条目，行高更新后滚回该条，避免跳到列表顶部。
+
+改动文件：`Reader/Theme.swift`、`Reader/Views/ArticleListView.swift`、`Reader/Views/SettingsView.swift`、`BACKLOG.md`。未提交，未推送，未纳入 v0.1.0 发布包。
+
+请在运行中的窗口确认：简洁模式下各行等高、单行标题顶部对齐且不裁切、已读仍留蓝点位置、Logo 对齐；摘要模式同样等高；设置里更改样式立即作用于当前列表且选中项和滚动位置仍在；重启后偏好保持。本机无屏幕录制权限，不能代为拖动分栏或逐项点选验收。
 
 ### 原文查看白屏与加载过慢（2026-11-26，太平洋时间约 4:50 AM PST）
 
@@ -297,7 +331,44 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 
 改动文件：`Reader/Models/Models.swift`、`Reader/Feeds/HTMLContent.swift`、`Reader/Feeds/FeedParser.swift`、`Reader/Feeds/LibraryImport.swift`、`Reader/Persistence/Database.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/AppState.swift`、`Reader/Views/ArticleReaderView.swift`、`Reader/ReaderApp.swift`、`BACKLOG.md`。
 
+#### 提取误判与按需补全文（2026-11-26，约 9:03 PM PST）
 
+用户反馈部分文章仍抽不出完整正文，纯图片帖会被当成提取失败。这次审查了从 RSS 字段、HTML 清洗、完整性判断到按需抓取原网页的整条链路，没有为单篇文章写死规则。
+
+根因（正式库 5,227 篇）：
+
+- 历史回填把 `plain_text` 为空的条目一律标成失败，**不看是否已有图片块**。之后按需抓取只对「仅摘要」或「未知且像截断」发动，**失败状态再也不会去抓原网页**。库中 1,041 篇空正文失败（Hugging Face 919、OpenAI 108 等）。Hugging Face `feed.xml` 实测只有 title/link，没有 description；这些文章只能靠打开时抓原网页。
+- 完整性判断过度依赖字数。OpenAI 等源的 RSS 只有一两句完整导语，被标成「完整」后不再抓取；1,320 篇 OpenAI 文章平均仅约 166 字、`content_html` 为空。烧饼里「image.jpg 水一贴」「image.webp 满屏都是你」这种文件名短帖也被当成完整正文。
+- `isRicher` / `contentScore` 在纯图片、无文字时视为 0，原网页里的配图正文会被丢掉。
+- RSS 不读取 `enclosure` / `media:content`。原网页抽取没有 `blog-content`、`topic_content` 等常见容器，且可能被整页导航/回帖/勋章等「更大」的块比下去。
+- 切换文章时的 Latest Wins 不会取消当前篇已开始的补全；切走后忽略过期写回。这一条保持不变。
+
+改法：纯图片或图片+文件名视为完整正文；仅有短 description、无图、无代码表时视为摘要，打开后再按需抓原网页；已有可展示正文时，页面没有增益**不降级为失败**。失败而从未成功抓过原网页的条目，打开时会再试；抓过但仍失败的可用「重新提取」。原网页优先使用紧凑正文容器的**第一处**（避免论坛回帖或整页勋章），若旧结果像导航/回帖chrome，允许用更干净的正文覆盖。RSS 会把图片 enclosure 并入正文。不爬取整个库，不用 AI 补写。
+
+回归样本（均为用户资料库中的真实条目）与实测：
+
+| 类别 | 订阅源 | 篇目 | 修复前（库内） | 修复后（按需抓取，Debug 练习） |
+| --- | --- | --- | --- | --- |
+| 纯图片帖（误判失败） | v2ex技术 | 服务异常修复一天没搞定？ | failed/rss，0 字、1 图 | complete/page，131 字、2 图（约 1.2 秒；仍带少量列表chrome） |
+| 纯图片帖（误判失败） | v2ex技术 | 现在 google 登录要刷脸了？ | failed/rss，0 字、1 图，应再抓 | 未在练习中强制写入，打开时应同样按需抓取 |
+| 论坛配图（RSS 仅文件名） | 烧饼论坛 | 上课 好无聊🥱 | complete/rss，13 字、0 图 | complete/page，13 字、1 图（约 2.2 秒；中间一次曾误收整页 39 图，已用更紧容器纠正） |
+| 论坛 WebP 配图 | 烧饼论坛 | 满屏都是你! | complete/rss，16 字、0 图 | complete/page，16 字、1 图（约 2.4 秒） |
+| 论坛短帖含图 | v2ex | 旧手机用上了 | complete/rss，20 字、2 图 | 本地已完整，不重复抓取 |
+| 论坛长文/代码块 | 烧饼论坛 | [NQ 留档]bero 12o | 已是 complete/page，5937 字、2 图 | 保持 |
+| 技术博客/代码块 | v2ex技术 | cc_task: 用 C 语言写 async/await 协程，还有闭包 | complete/rss，1362 字 | 保持 |
+| 技术博客（RSS 无正文） | Hugging face | Building on Nemotron 3.5 Parse: Open Data, Fine-Tuning, and Faster Inference | failed/rss，空 | complete/page，10471 字、35 图（约 2.3 秒；文首可能有少量站点导航字） |
+| 长技术文 | 掘金 | 华为前端项目实操搭建指南｜从空白文件夹到可运行后台 | complete/rss，5338 字、2 图 | 保持 |
+| 长文 | 虎嗅 | 杰弗里·萨克斯：从3000年历史看，西方中心只是短暂例外，亚洲正重新归位 | complete/rss，8890 字、2 图 | 保持 |
+| 普通资讯/通讯 | bestblog英文高质量 | Cognition 如何用 2.7 倍的工程团队合并 40 倍的 PR | complete/rss，1283 字 | 保持 |
+| 普通资讯（RSS 仅为导语） | OpenAi news | GPT-6 models demonstrate intrinsic protein-design capabilities | complete/rss，135 字、0 图 | complete/page，28170 字、14 图（约 4.0 秒） |
+| 原网页懒加载图 | Hacker news | Euro-Office comes to your desktop with the Nextcloud Office Desktop app | 已是 complete/page，16661 字、37 图 | 保持 |
+| 普通资讯/代理图片 | 小米技术 | 小米 × CNCC 2026，亮点预告！ | complete/rss，44 字、4 张代理图 | 本地已有图，未再抓（微信原文常需登录，未编造成功） |
+
+`HTMLContent.selfCheck` 在同一练习中失败数为 0。未打包、未改 v0.1.0、未提交。列表行高与切篇性能的未提交改动仍保留。
+
+请在活窗口打开上表篇目，确认：纯图片帖不再显示提取失败、导语源能补出全文、失败图片出现「点击重试」、切篇时列表仍跟手，并且可以用「重新提取」或点标题看原网页。
+
+改动文件：`Reader/Feeds/HTMLContent.swift`、`Reader/Feeds/FeedParser.swift`、`Reader/Feeds/LibraryImport.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/AppState.swift`、`Reader/Views/Components.swift`、`Reader/Views/ArticleReaderView.swift`、`BACKLOG.md`。
 
 改动文件：`Reader/Theme.swift`、`Reader/Models/Models.swift`、`Reader/Views/ArticleListView.swift`、`Reader/Views/ArticleReaderView.swift`、`BACKLOG.md`。
 
@@ -478,8 +549,8 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 - **D-12**（P1，已确认）无许可证、无测试 target、无 CI。先为分栏求解、排版、隔离库上的 upsert / 退订保留收藏补最小测试。许可证由用户选择。
 - **D-04**（P1，已确认）模式无 `user_version`，无外键，迁移只有加列。普通改表可能误伤收藏/已读，需编号迁移和夹具测试。
 - **D-05**（P1，已确认）应用内无资料库备份与恢复。
-- **D-02**（P1，已确认；大库体验为潜在风险）`AppState` / `LibraryStore.loadArticles()` 全量内存快照，没有分页。隔离 SQL：4,806 篇约 5 ms，10 万篇约 100 ms；墙在会话模型，不在 SQLite。
-- **D-03**（P1，调用关系已确认）主线程通过 `queue.sync` 等待整次快照，与「数据库不得阻塞主线程」的原则不符。4,806 篇下是否可感知卡顿未验证。
+- **D-02**（P1，已确认；大库体验为潜在风险）`AppState` / `LibraryStore.loadArticles()` 全量内存快照，没有分页。隔离 SQL：4,806 篇约 5 ms，10 万篇约 100 ms；墙在会话模型，不在 SQLite。2026-11-26 晚：文章切换不再把正文 blocks 写回整份 `articles[]`，但启动与刷新仍全量加载，分页未做。
+- **D-03**（P1，调用关系已确认）主线程通过 `queue.sync` 等待整次快照，与「数据库不得阻塞主线程」的原则不符。4,806 篇下是否可感知卡顿未验证。2026-11-26 晚：文章切换路径已不再在主线程同步写已读，也不再在数据库串行队列里解析 HTML；全量快照加载仍走 `queue.sync`。
 
 ### 确认应处理、可稍后插队
 
@@ -510,6 +581,48 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 未验证：Instruments 帧率与主线程采样、应用内大库 UI、数小时内存、缓存命中率、完整 RSS 刷新、视频离开后释放、Safari 对等首屏、Release 体积、崩溃恢复。
 
 审查结束后未启动重构。当时运行中的 Debug 实例为热启动后留下的 pid 89936。
+
+### 文章快速切换响应（2026-11-26，约 7:34 PM PST）
+
+在正式库 5,227 篇文章上调查并优化了中栏连点切换的迟滞。不改现有视觉设计，不用点击节流、禁用连点、延迟响应或加载动画来掩盖卡顿，无新的第三方依赖，未打包，未改已发布的 v0.1.0。列表统一行高和设置中的显示模式改动仍留在工作区，待活窗口验收。
+
+#### 根因（代码与修复前练习一致）
+
+- 选中文章时 `openArticle` 在主线程调用 `store.updateReadingState`（`queue.sync`）。上一篇文章若仍占着数据库队列（见下条），这次点击会卡住，列表选中反馈跟着变慢。
+- `loadBody` 在已有 `body_json` 时仍在 `database.read` 里解析 HTML，占住串行队列；修复前 20 次 `loadBody` 中位 0.06 ms，最大 98.55 ms（「微信鸿蒙版 App 获 8.0.24.33 邀测升级」）。
+- `prefetchNearbyArticleImages` 经 `imageResources` → `loadBody` 放大上述解析（当前篇 + 最近 8 篇 + 列表可见篇）。
+- 正文写回 5,000+ 条的 `@Observable` `articles` / `visibleArticles`，容易造成大范围刷新。
+- 列表点击/方向键与 `ContentView.onChange` 可能重复打开同一篇。
+- 摘要补全（`expandFromOriginalIfNeeded`）在主线程启动网络与提取；旧任务结束时已大致按当前 ID 保护，但不是 generation 严格的 Latest Wins。
+- 正文阅读区是复用的 `NSTextView`（`renderedKey` 不变则不重排），不是每次切换新建 `WKWebView`。原文模式本身也只保留一个 `WKWebView`。D-02 全量快照与启动时的 D-03 `queue.sync` 仍在，但不是这次连点迟滞的直接路径。
+
+#### 改动
+
+- `loadBody` 在数据库队列上只做 SQL 和 `body_json` 解码；没有可用 JSON 时才在队列外重新解析 HTML。`imageResources` 只读 JSON，不再为取图地址重解析正文。
+- 已读状态先改内存并增量更新未读计数，资料库写入放到后台，不再每次重查全库。
+- 正文加载与附近图片预取异步化，预取在切走后忽略剩余工作；正文任务用 `.userInitiated`，预取用 `.utility`。
+- `bodyLoadGeneration` / `prefetchGeneration`：切走后忽略过期的正文应用、预取和摘要补全。补全在后台抓取和提取，写回前核对 generation 与当前选中 ID。
+- 正文放入 `contentCache`，不在切换时把 blocks 写回整份 `articles[]`。
+- 列表点击和方向键只改 `selectedArticleID`，由 `ContentView.onChange` 统一打开；同一篇已有正文时不重复打开，若缓存被刷新清掉则仍会重新加载。
+- 调试用 `--exercise-article-switch --quit-after-article-switch` 留在 Debug 构建中，用正式库只读测量，练习结束退出。
+
+#### 实测（同一 20 篇样本，Debug，正式库 5,227 篇）
+
+口径：`select` 是设置选中并调用 `noteSelectionChanged()` 回到调用方的时间；`click_to_body` 是到正文记录进入内存、当前选中篇可以提供 blocks 为止。这不是 NSTextView 排版完成到像素的时间。未跑 Instruments，故主线程 stall、CPU、内存和多余渲染次数没有采样数字，不能编造。订阅源快速切换未单独做计时练习，活窗口里请再试。修复前的 rapid/keyboard 正文时间因 `articles[].blocks` 残留命中缓存，不可比；对比只用 sequential。
+
+修复前 sequential：`select` count=20 min=0.03 p50=86.89 avg=127.99 max=271.46 ms；`body`（`noteSelectionChanged` 返回后等到正文）count=20 min=7.91 p50=42.54 avg=154.81 max=642.33 ms；mismatch=0。`loadBody` count=20 min=0.01 p50=0.06 avg=5.00 max=98.55 ms。
+
+修复后 sequential：`select` count=20 min=0.03 p50=0.04 avg=0.05 max=0.11 ms；`click_to_body` count=20 min=4.85 p50=6.48 avg=22.01 max=263.74 ms；mismatch=0。`loadBody` count=20 min=0.01 p50=0.03 avg=0.05 max=0.23 ms。连点 20 篇：全部选中合计 0.63 ms，最后一篇 `click_to_body` 6.61 ms，200 ms 后再确认仍是该篇且正文匹配。模拟按住方向键（间隔 16 ms）：`select` count=20 min=0.07 p50=0.10 avg=0.10 max=0.13 ms；正文 count=20 min=4.68 p50=7.74 avg=8.31 max=17.88 ms；最终匹配为真。
+
+19/20 篇 cached `click_to_body` 在 4.85–23.22 ms。有一次离群：sequential 中「多动症患者（ADHD）既然是缺乏多巴胺，但为什么他们看上去都很快乐？」为 263.74 ms（该篇 `loadBody` 仅 0.20 ms）；同一篇在随后的 keyboard 练习中是 8.03 ms。偏高等待更像当时主线程正忙于上一篇的 `NSTextView` 排版，正文排版仍在主线程，本次未单独测到首屏像素时间。
+
+#### 仍待活窗口验收
+
+- 在中栏连点约 20 篇、按住上/下方向键连续移动、在纯文本、多图和长技术文之间切换：选中反馈应立即跟上，正文应为最后点的那一篇，先点开的文章后完成加载时不得覆盖当前正文。
+- 快速切换订阅源时，列表滚动和切篇不应无故刷新无关栏。
+- 上一轮留下的列表统一行高，以及设置 → 外观 → 文章列表样式，仍请在同一窗口里看。
+
+改动文件：`Reader/AppState.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/Views/ArticleListView.swift`（与列表布局改动同一工作区）、`BACKLOG.md`。未提交、未推送、未发布。
 
 
 ## 视频字幕精读与多平台订阅（分阶段，2026-11-26，t333u）

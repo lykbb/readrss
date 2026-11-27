@@ -29,6 +29,10 @@ final class AppState {
     private var didStart = false
     private var hintToken = 0
     private var contentCache: [UUID: [ArticleBlock]] = [:]
+    private var bodyStatuses: [UUID: ArticleBodyStatus] = [:]
+    private var bodySources: [UUID: ArticleContentSource] = [:]
+    private var bodyLoadGeneration: UInt64 = 0
+    private var prefetchGeneration: UInt64 = 0
     private var expandingArticleIDs: Set<UUID> = []
     var articleBodyNotice: String? = nil
     var articleBodyNoticeID: UUID? = nil
@@ -187,7 +191,15 @@ final class AppState {
     }
 
     /// 选中或打开一篇文章时立即标为已读：未读点消失，侧边栏计数更新，并写入本地库。
+    private var handledSelectionID: UUID?
     private func openArticle(_ id: UUID?) {
+        if handledSelectionID == id {
+            // 避免列表与 onChange 重复打开；若正文已被清掉（刷新或测试清缓存），仍要重新加载。
+            if id == nil { return }
+            if contentCache[id!] != nil { return }
+            if let index = articleIndex[id!], !articles[index].blocks.isEmpty { return }
+        }
+        handledSelectionID = id
         if let id { rememberOpenedArticle(id) }
         loadSelectedContent()
         prefetchNearbyArticleImages()
@@ -202,7 +214,10 @@ final class AppState {
             unreadByFolder[folderID] = max(0, (unreadByFolder[folderID] ?? 1) - 1)
         }
         smartCounts[.unread] = max(0, (smartCounts[.unread] ?? 1) - 1)
-        store.updateReadingState(id: id, isUnread: false)
+        // 已读位先改内存并刷新列表，资料库写入放到后台，避免等上一篇的解析/预取占着队列时卡住主线程。
+        Task.detached { [store] in
+            store.updateReadingState(id: id, isUnread: false)
+        }
     }
 
     func searchTextDidChange() {
@@ -286,13 +301,15 @@ final class AppState {
 
     /// 只预取正在看、刚看过、以及当前列表里即将看到的少量文章图片，绝不遍历整个库。
     func prefetchNearbyArticleImages() {
+        prefetchGeneration += 1
+        let generation = prefetchGeneration
         var ordered: [(UUID, String)] = []
         func append(_ id: UUID, _ referer: String) {
             guard !ordered.contains(where: { $0.0 == id }) else { return }
             ordered.append((id, referer))
         }
-        if let selected = selectedArticle {
-            append(selected.id, selected.url)
+        if let selectedID = selectedArticleID, let index = articleIndex[selectedID] {
+            append(selectedID, articles[index].url)
         }
         for id in recentArticleIDs {
             if let index = articleIndex[id] {
@@ -303,11 +320,16 @@ final class AppState {
             append(article.id, article.url)
         }
         let batch = ordered
-        Task.detached { [store] in
+        Task.detached(priority: .utility) { [store] in
             var items: [(URL, String)] = []
             for (id, referer) in batch {
+                if Task.isCancelled { return }
+                let stillCurrent = await MainActor.run { generation == self.prefetchGeneration }
+                guard stillCurrent else { return }
                 items.append(contentsOf: store.imageResources(articleID: id, referer: referer))
             }
+            let stillCurrent = await MainActor.run { generation == self.prefetchGeneration }
+            guard stillCurrent else { return }
             await ImageFetcher.shared.prefetch(items)
         }
     }
@@ -756,6 +778,14 @@ final class AppState {
             }
             reloadFromStore()
             isLibraryReady = true
+            if CommandLine.arguments.contains("--exercise-article-switch") {
+                await ArticleSwitchExercise.run(appState: self)
+                return
+            }
+            if CommandLine.arguments.contains("--exercise-content-pipeline") {
+                await ContentPipelineExercise.run(appState: self)
+                return
+            }
             await importDebugLinksIfRequested()
             if visibleArticles.isEmpty, !articles.isEmpty {
                 selection = .smart(.all)
@@ -812,9 +842,15 @@ final class AppState {
         feeds = snapshot.feeds.filter { !$0.unsubscribed }
         articles = snapshot.articles
         contentCache.removeAll(keepingCapacity: true)
+        bodyStatuses.removeAll(keepingCapacity: true)
+        bodySources.removeAll(keepingCapacity: true)
         selectedArticleID = selected
+        handledSelectionID = nil
         reloadVideos()
         rebuildDerived()
+        if selectedArticleID != nil {
+            loadSelectedContent()
+        }
     }
 
     private func rebuildDerived() {
@@ -938,56 +974,95 @@ final class AppState {
 
     private func loadSelectedContent() {
         guard let id = selectedArticleID else { return }
+        bodyLoadGeneration += 1
+        let generation = bodyLoadGeneration
         if articleBodyNoticeID != id {
             articleBodyNotice = nil
             articleBodyNoticeID = nil
         }
         if contentCache[id] != nil {
-            expandFromOriginalIfNeeded(id)
+            expandFromOriginalIfNeeded(id, generation: generation)
             return
         }
         if let index = articleIndex[id], !articles[index].blocks.isEmpty {
             contentCache[id] = articles[index].blocks
-            expandFromOriginalIfNeeded(id)
+            expandFromOriginalIfNeeded(id, generation: generation)
             return
         }
-        Task.detached { [store] in
+        Task.detached(priority: .userInitiated) { [store] in
             let record = store.loadBody(articleID: id)
+            if Task.isCancelled { return }
             await MainActor.run {
-                self.applyLoadedBody(id, record)
+                self.rememberLoadedBody(id, record)
+                guard generation == self.bodyLoadGeneration, self.selectedArticleID == id else { return }
                 self.prefetchNearbyArticleImages()
-                self.expandFromOriginalIfNeeded(id)
+                self.expandFromOriginalIfNeeded(id, generation: generation)
             }
         }
     }
 
-    private func applyLoadedBody(_ id: UUID, _ record: ArticleBodyRecord) {
+    private func rememberLoadedBody(_ id: UUID, _ record: ArticleBodyRecord) {
         contentCache[id] = record.blocks
-        if let index = articleIndex[id] {
-            articles[index].blocks = record.blocks
-            articles[index].bodyStatus = record.status
-        }
-        if let visible = visibleArticles.firstIndex(where: { $0.id == id }) {
-            visibleArticles[visible].bodyStatus = record.status
-        }
+        bodyStatuses[id] = record.status
+        bodySources[id] = record.source
     }
 
-    private func expandFromOriginalIfNeeded(_ id: UUID) {
+    private func bodyStatus(for id: UUID, fallback article: Article) -> ArticleBodyStatus {
+        bodyStatuses[id] ?? article.bodyStatus
+    }
+
+    func resolvedBodyStatus(for id: UUID) -> ArticleBodyStatus {
+        if let status = bodyStatuses[id] { return status }
+        if let index = articleIndex[id] { return articles[index].bodyStatus }
+        return .unknown
+    }
+
+    func canRetryBodyExtraction(_ article: Article) -> Bool {
+        let raw = article.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" else {
+            return false
+        }
+        if expandingArticleIDs.contains(article.id) { return false }
+        let status = resolvedBodyStatus(for: article.id)
+        return status == .failed || status == .summary
+    }
+
+    func retryBodyExtraction(id: UUID) {
+        bodyLoadGeneration += 1
+        let generation = bodyLoadGeneration
+        expandingArticleIDs.remove(id)
+        expandFromOriginalIfNeeded(id, generation: generation, force: true)
+    }
+
+    private func expandFromOriginalIfNeeded(_ id: UUID, generation: UInt64, force: Bool = false) {
+        guard selectedArticleID == id, generation == bodyLoadGeneration else { return }
         guard let index = articleIndex[id] else { return }
         let article = articles[index]
-        let status = article.bodyStatus
-        let looksShort = article.blocks.count <= 2 && HTMLContent.looksTruncated(
-            HTMLContent.plainText(from: article.blocks).isEmpty ? article.excerpt : HTMLContent.plainText(from: article.blocks)
-        )
-        guard status == .summary || (status == .unknown && looksShort) else { return }
+        let blocks = contentCache[id] ?? article.blocks
+        let status = bodyStatus(for: id, fallback: article)
+        let source = bodySources[id] ?? .rss
         let raw = article.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty,
-              let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" else { return }
+        guard !raw.isEmpty, let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" else { return }
+        guard HTMLContent.shouldExpandFromOriginal(
+            status: status,
+            source: source,
+            blocks: blocks,
+            hasURL: true,
+            force: force
+        ) else { return }
         guard expandingArticleIDs.insert(id).inserted else { return }
         articleBodyNoticeID = id
-        articleBodyNotice = "这篇目前只有摘要，正在获取完整正文…"
-        Task { @MainActor in
-            defer { expandingArticleIDs.remove(id) }
+        if HTMLContent.hasDisplayableBody(blocks) {
+            articleBodyNotice = "正在尝试获取更完整的正文…"
+        } else {
+            articleBodyNotice = "这篇目前只有摘要，正在获取完整正文…"
+        }
+        Task.detached { [store] in
+            defer {
+                Task { @MainActor in
+                    self.expandingArticleIDs.remove(id)
+                }
+            }
             do {
                 let fetched = try await LibraryImport.fetch(url)
                 let html = String(data: fetched.data, encoding: .utf8)
@@ -999,23 +1074,48 @@ final class AppState {
                 if HTMLContent.isRicher(page.contentHTML, than: baseline) {
                     try store.saveExpandedBody(articleID: id, html: page.contentHTML, baseURL: fetched.finalURL, status: .complete)
                     let record = store.loadBody(articleID: id)
-                    applyLoadedBody(id, record)
-                    if selectedArticleID == id {
-                        articleBodyNoticeID = id
-                        articleBodyNotice = "已获取完整正文。"
+                    await MainActor.run {
+                        self.rememberLoadedBody(id, record)
+                        if let index = self.articleIndex[id] {
+                            self.articles[index].bodyStatus = .complete
+                        }
+                        guard generation == self.bodyLoadGeneration, self.selectedArticleID == id else { return }
+                        self.articleBodyNoticeID = id
+                        self.articleBodyNotice = "已获取完整正文。"
+                    }
+                } else if HTMLContent.hasDisplayableBody(existing.blocks) {
+                    // 已有可展示正文（短帖、纯图片帖或摘要）时，页面没有明显增益也不降级为失败。
+                    let kept: ArticleBodyStatus = existing.status == .failed ? .complete : existing.status
+                    if existing.status == .failed {
+                        store.markBodyStatus(articleID: id, status: .complete)
+                    }
+                    await MainActor.run {
+                        self.bodyStatuses[id] = kept
+                        if let index = self.articleIndex[id] {
+                            self.articles[index].bodyStatus = kept
+                        }
+                        guard generation == self.bodyLoadGeneration, self.selectedArticleID == id else { return }
+                        self.articleBodyNoticeID = id
+                        self.articleBodyNotice = "未能取得更完整的正文。可以点击标题在当前阅读栏查看原网页。"
                     }
                 } else {
-                    store.markBodyStatus(articleID: id, status: .failed)
-                    if let index = articleIndex[id] { articles[index].bodyStatus = .failed }
-                    if selectedArticleID == id {
-                        articleBodyNoticeID = id
-                        articleBodyNotice = "未能提取完整正文。可以点击标题在当前阅读栏查看原网页。"
+                    store.markPageExtractAttempt(articleID: id, status: .failed)
+                    await MainActor.run {
+                        self.bodyStatuses[id] = .failed
+                        self.bodySources[id] = .page
+                        if let index = self.articleIndex[id] {
+                            self.articles[index].bodyStatus = .failed
+                        }
+                        guard generation == self.bodyLoadGeneration, self.selectedArticleID == id else { return }
+                        self.articleBodyNoticeID = id
+                        self.articleBodyNotice = "未能提取完整正文。可以点击标题在当前阅读栏查看原网页。"
                     }
                 }
             } catch {
-                if selectedArticleID == id {
-                    articleBodyNoticeID = id
-                    articleBodyNotice = "未能提取完整正文。可以点击标题在当前阅读栏查看原网页。"
+                await MainActor.run {
+                    guard generation == self.bodyLoadGeneration, self.selectedArticleID == id else { return }
+                    self.articleBodyNoticeID = id
+                    self.articleBodyNotice = "未能提取完整正文。可以点击标题在当前阅读栏查看原网页。"
                 }
             }
         }
@@ -1104,5 +1204,337 @@ final class AppState {
             return result
         }
         return result.sorted { $0.publishedAt > $1.publishedAt }
+    }
+}
+
+
+extension AppState {
+    func debugHasBody(_ id: UUID) -> Bool {
+        if contentCache[id] != nil { return true }
+        if let index = articleIndex[id], !articles[index].blocks.isEmpty { return true }
+        return false
+    }
+
+    func debugClearBodyCache() {
+        contentCache.removeAll()
+        bodyStatuses.removeAll()
+        bodySources.removeAll()
+        handledSelectionID = nil
+        for index in articles.indices {
+            articles[index].blocks = []
+        }
+    }
+
+    func debugBodyLoadMilliseconds(_ id: UUID) -> Double {
+        let start = CFAbsoluteTimeGetCurrent()
+        _ = store.loadBody(articleID: id)
+        return (CFAbsoluteTimeGetCurrent() - start) * 1000
+    }
+
+    func debugWriteReadStateMilliseconds(_ id: UUID) -> Double {
+        let start = CFAbsoluteTimeGetCurrent()
+        store.updateReadingState(id: id, isStarred: nil)
+        return (CFAbsoluteTimeGetCurrent() - start) * 1000
+    }
+}
+
+@MainActor
+enum ArticleSwitchExercise {
+    static func run(appState: AppState) async {
+        if appState.selection != .smart(.all) {
+            appState.select(.smart(.all))
+        }
+        let output = reportURL()
+        var lines: [String] = []
+        func log(_ line: String) {
+            lines.append(line)
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+
+        let total = appState.articles.count
+        log("ArticleSwitchExercise start articles=\(total)")
+        guard total >= 20 else {
+            log("ArticleSwitchExercise failed: library too small (\(total))")
+            writeReport(lines, to: output)
+            terminateIfNeeded()
+            return
+        }
+
+        let samples = sampleArticles(from: appState)
+        log("sample_count=\(samples.count)")
+        for item in samples {
+            log("sample id=\(item.id.uuidString) title=\(item.title.replacingOccurrences(of: "\n", with: " "))")
+        }
+
+        // Primitive: loadBody on a cold cache path (store has no in-memory cache).
+        log("=== loadBody primitives ===")
+        var loadTimes: [Double] = []
+        for item in samples {
+            let ms = appState.debugBodyLoadMilliseconds(item.id)
+            loadTimes.append(ms)
+            log(String(format: "loadBody ms=%.2f id=%@ ", ms, item.id.uuidString as CVarArg))
+        }
+        log(summary("loadBody", loadTimes))
+
+        // Sequential switch: wait for body after each selection, like a deliberate click.
+        appState.debugClearBodyCache()
+        log("=== sequential switch ===")
+        var selectTimes: [Double] = []
+        var bodyTimes: [Double] = []
+        var clickToBodyTimes: [Double] = []
+        var mismatches = 0
+        for item in samples {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            appState.selectedArticleID = item.id
+            appState.noteSelectionChanged()
+            let selectMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+            selectTimes.append(selectMs)
+            let bodyMs = await waitForBody(appState, id: item.id, timeout: 2)
+            bodyTimes.append(bodyMs ?? -1)
+            let clickToBody = bodyMs.map { selectMs + $0 }
+            if let clickToBody { clickToBodyTimes.append(clickToBody) }
+            let matches = appState.selectedArticleID == item.id && appState.debugHasBody(item.id)
+            if !matches { mismatches += 1 }
+            log(String(format: "sequential select_ms=%.2f body_after_select_ms=%@ click_to_body_ms=%@ match=%@ id=%@", selectMs, bodyMs.map { String(format: "%.2f", $0) } ?? "timeout", clickToBody.map { String(format: "%.2f", $0) } ?? "timeout", matches ? "true" : "false", item.id.uuidString))
+        }
+        log(summary("sequential_select", selectTimes))
+        log(summary("sequential_body_after_select", bodyTimes.filter { $0 >= 0 }))
+        log(summary("sequential_click_to_body", clickToBodyTimes))
+        log("sequential_mismatch=\(mismatches)")
+
+        // Rapid switch: change selection as fast as possible, then confirm the last article wins.
+        appState.debugClearBodyCache()
+        log("=== rapid switch ===")
+        let rapidStart = CFAbsoluteTimeGetCurrent()
+        var lastSelectMs: Double = 0
+        for item in samples {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            appState.selectedArticleID = item.id
+            appState.noteSelectionChanged()
+            lastSelectMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+        }
+        let rapidSwitchMs = (CFAbsoluteTimeGetCurrent() - rapidStart) * 1000
+        let last = samples.last!
+        let lastBodyMs = await waitForBody(appState, id: last.id, timeout: 3)
+        // Give stale tasks a moment, then confirm the visible body is still the last selection.
+        try? await Task.sleep(for: .milliseconds(200))
+        let stillSelected = appState.selectedArticleID == last.id
+        let hasBody = appState.debugHasBody(last.id)
+        let finalMatches = stillSelected && hasBody
+        log(String(format: "rapid_total_ms=%.2f last_select_ms=%.2f last_body_ms=%@ final_match=%@ still_selected=%@ has_body=%@ last_id=%@ selected=%@", rapidSwitchMs, lastSelectMs, lastBodyMs.map { String(format: "%.2f", $0) } ?? "timeout", finalMatches ? "true" : "false", stillSelected ? "true" : "false", hasBody ? "true" : "false", last.id.uuidString, appState.selectedArticleID?.uuidString ?? "nil"))
+
+        // Keyboard-style: 16 ms gap between moves.
+        appState.debugClearBodyCache()
+        log("=== keyboard-style 16ms ===")
+        var keySelect: [Double] = []
+        var keyBody: [Double] = []
+        for item in samples {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            appState.selectedArticleID = item.id
+            appState.noteSelectionChanged()
+            keySelect.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+            let bodyMs = await waitForBody(appState, id: item.id, timeout: 2)
+            if let bodyMs { keyBody.append(bodyMs) }
+            let matches = appState.selectedArticleID == item.id && appState.debugHasBody(item.id)
+            log(String(format: "keyboard select_ms=%.2f body_after_select_ms=%@ match=%@ id=%@", keySelect.last ?? 0, bodyMs.map { String(format: "%.2f", $0) } ?? "timeout", matches ? "true" : "false", item.id.uuidString))
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        log(summary("keyboard_select", keySelect))
+        log(summary("keyboard_body", keyBody))
+        log("keyboard_final_match=\(appState.selectedArticleID == samples.last?.id && appState.debugHasBody(samples.last!.id))")
+
+        writeReport(lines, to: output)
+        log("ArticleSwitchExercise wrote \(output.path)")
+        terminateIfNeeded()
+    }
+
+    private static func sampleArticles(from appState: AppState) -> [Article] {
+        let all = appState.articles
+        guard all.count >= 20 else { return all }
+        var seen = Set<UUID>()
+        var picks: [Article] = []
+        func add(_ article: Article) {
+            guard seen.insert(article.id).inserted else { return }
+            picks.append(article)
+        }
+        // Newest, mid, oldest, plus a stride across the library.
+        add(all[0])
+        add(all[all.count / 5])
+        add(all[all.count / 2])
+        add(all[(all.count * 4) / 5])
+        add(all[all.count - 1])
+        let step = max(1, all.count / 20)
+        var index = 0
+        while picks.count < 20 && index < all.count {
+            add(all[index])
+            index += step
+        }
+        var fallback = 0
+        while picks.count < 20 && fallback < all.count {
+            add(all[fallback])
+            fallback += 1
+        }
+        return Array(picks.prefix(20))
+    }
+
+    private static func waitForBody(_ appState: AppState, id: UUID, timeout: Double) async -> Double? {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        if appState.debugHasBody(id) {
+            return 0
+        }
+        let deadline = t0 + timeout
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            if appState.debugHasBody(id) {
+                return (CFAbsoluteTimeGetCurrent() - t0) * 1000
+            }
+            try? await Task.sleep(for: .milliseconds(4))
+        }
+        return appState.debugHasBody(id) ? (CFAbsoluteTimeGetCurrent() - t0) * 1000 : nil
+    }
+
+    private static func summary(_ name: String, _ values: [Double]) -> String {
+        guard !values.isEmpty else { return "\(name) count=0" }
+        let sorted = values.sorted()
+        let avg = values.reduce(0, +) / Double(values.count)
+        let p50 = sorted[sorted.count / 2]
+        let maxV = sorted.last!
+        let minV = sorted.first!
+        return String(format: "%@ count=%d min=%.2f p50=%.2f avg=%.2f max=%.2f", name, values.count, minV, p50, avg, maxV)
+    }
+
+    private static func reportURL() -> URL {
+        if let index = CommandLine.arguments.firstIndex(of: "--article-switch-report"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            return URL(fileURLWithPath: CommandLine.arguments[index + 1])
+        }
+        return FileManager.default.temporaryDirectory.appendingPathComponent("article-switch-exercise.txt")
+    }
+
+    private static func writeReport(_ lines: [String], to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private static func terminateIfNeeded() {
+        if CommandLine.arguments.contains("--quit-after-article-switch") {
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+}
+
+@MainActor
+enum ContentPipelineExercise {
+    private struct Sample {
+        var id: String
+        var category: String
+        var expand: Bool
+    }
+
+    static func run(appState: AppState) async {
+        var lines: [String] = []
+        func log(_ line: String) {
+            lines.append(line)
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+
+        log("ContentPipelineExercise start articles=\(appState.articles.count)")
+        let check = HTMLContent.selfCheck()
+        log("selfCheck failures=\(check.count)")
+        for item in check { log("selfCheck fail: \(item)") }
+
+        let samples: [Sample] = [
+            .init(id: "4A63C34F-53BD-55B7-AF82-1353028E4EBA", category: "纯图片帖（曾误判失败）", expand: true),
+            .init(id: "07BB0931-88ED-5996-A318-D99CD8921D76", category: "纯图片帖（曾误判失败）", expand: false),
+            .init(id: "9D6E6873-1A37-552A-B884-0E6339F247F9", category: "论坛配图帖（RSS 仅文件名）", expand: true),
+            .init(id: "ECF53997-EBD7-59C6-BB91-B7B51A48398B", category: "论坛 WebP 配图帖（RSS 仅文件名）", expand: true),
+            .init(id: "2CCF7568-D844-54C4-8BEC-F45E17CDB889", category: "论坛短帖含图", expand: false),
+            .init(id: "B5AB6605-6C7D-5756-B390-A83995173B10", category: "论坛长文/代码块", expand: false),
+            .init(id: "DBE3F5EC-198B-506B-AE70-4D8DFD359E84", category: "技术博客/代码块", expand: false),
+            .init(id: "1303B6E8-BE3D-530F-80A1-06D53D3C9D9B", category: "技术博客（RSS 无正文）", expand: true),
+            .init(id: "13A0C5C6-89E8-5AF3-A5AA-98500080BD3C", category: "长技术文", expand: false),
+            .init(id: "81B64D17-AE14-5316-AD38-355BA1E51FEB", category: "长文", expand: false),
+            .init(id: "91B85EAB-B2A3-5A88-A668-7BBE6B6B547D", category: "普通资讯/技术通讯", expand: false),
+            .init(id: "86919BC7-3867-508A-9BB7-D08A6904A713", category: "普通资讯（RSS 仅为导语）", expand: true),
+            .init(id: "DD4CBD8B-CF83-5CCC-81CB-22195A27DBED", category: "原网页懒加载图片", expand: false),
+            .init(id: "6C9C056B-9ABE-54DE-BB75-50C7B6E58E3B", category: "普通资讯/代理图片", expand: false)
+        ]
+
+        let store = LibraryStore.shared
+        for sample in samples {
+            guard let id = UUID(uuidString: sample.id) else {
+                log("missing-id \(sample.id)")
+                continue
+            }
+            let before = store.loadBody(articleID: id)
+            let article = appState.articles.first(where: { $0.id == id })
+            let should = HTMLContent.shouldExpandFromOriginal(
+                status: before.status,
+                source: before.source,
+                blocks: before.blocks,
+                hasURL: article.flatMap { URL(string: $0.url) } != nil,
+                force: false
+            )
+            log(summaryLine(prefix: "before", sample: sample, article: article, record: before, shouldExpand: should))
+            guard sample.expand else { continue }
+            let started = CFAbsoluteTimeGetCurrent()
+            var after = before
+            do {
+                guard let raw = article?.url, let url = URL(string: raw) else {
+                    log("expand skip no-url id=\(sample.id)")
+                    continue
+                }
+                let fetched = try await LibraryImport.fetch(url)
+                let html = String(data: fetched.data, encoding: .utf8)
+                    ?? String(data: fetched.data, encoding: .isoLatin1)
+                    ?? String(decoding: fetched.data, as: UTF8.self)
+                let page = WebPageExtractor.extract(html: html, url: fetched.finalURL)
+                let baseline = before.html ?? HTMLContent.plainText(from: before.blocks)
+                let richer = HTMLContent.isRicher(page.contentHTML, than: baseline)
+                let ms = (CFAbsoluteTimeGetCurrent() - started) * 1000
+                log(String(format: "expand fetched=true richer=%@ html_len=%d ms=%.0f id=%@", richer ? "true" : "false", page.contentHTML.count, ms, sample.id))
+                if richer {
+                    try store.saveExpandedBody(articleID: id, html: page.contentHTML, baseURL: fetched.finalURL, status: .complete)
+                    after = store.loadBody(articleID: id)
+                }
+            } catch {
+                let ms = (CFAbsoluteTimeGetCurrent() - started) * 1000
+                log(String(format: "expand fetched=false error=%@ ms=%.0f id=%@", String(describing: error), ms, sample.id))
+            }
+            log(summaryLine(prefix: "after", sample: sample, article: article, record: after, shouldExpand: false))
+        }
+
+        await probeImages(log)
+
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("content-pipeline-exercise.txt")
+        try? (lines.joined(separator: "\n") + "\n").write(to: output, atomically: true, encoding: .utf8)
+        log("ContentPipelineExercise wrote \(output.path)")
+        if CommandLine.arguments.contains("--quit-after-content-pipeline") {
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+
+    private static func summaryLine(prefix: String, sample: Sample, article: Article?, record: ArticleBodyRecord, shouldExpand: Bool) -> String {
+        let text = HTMLContent.plainText(from: record.blocks)
+        let images = HTMLContent.imageCount(in: record.blocks)
+        let title = article?.title.replacingOccurrences(of: "\n", with: " ") ?? "missing"
+        return "\(prefix) cat=\(sample.category) status=\(record.status.rawValue) source=\(record.source.rawValue) text=\(text.count) images=\(images) blocks=\(record.blocks.count) expand=\(shouldExpand) title=\(title) id=\(sample.id)"
+    }
+
+    private static func probeImages(_ log: (String) -> Void) async {
+        let probes: [(String, String, String)] = [
+            ("png", "https://pic2.ziyuan.wang/user/biu/2026/11/a92c7dd3a39c60e1f18241a4611e62fd_f9203bf79384b.png", "https://www.v2ex.com/t/1260128"),
+            ("avif", "https://source.hex2077.dev/media/3b3b403c1612139845703b56589908724ef5a54d251ca9aa709c6324c30b95af.avif", "https://hex2077.dev"),
+            ("webp-proxy", "https://i0.wp.com/longreads.com/wp-content/uploads/2026/10/GettyImages-874136516-scaled.jpg?fit=1024%2C711&ssl=1", "https://longreads.com")
+        ]
+        for (tag, raw, referer) in probes {
+            guard let url = URL(string: raw) else { continue }
+            let cached = ImageFetcher.shared.cached(url) != nil
+            let started = CFAbsoluteTimeGetCurrent()
+            let image = try? await ImageFetcher.shared.image(for: url, referer: referer, priority: .visible, force: true)
+            let ms = (CFAbsoluteTimeGetCurrent() - started) * 1000
+            log(String(format: "image tag=%@ cached=%@ ok=%@ size=%.0fx%.0f ms=%.0f", tag, cached ? "true" : "false", image != nil ? "true" : "false", image?.size.width ?? 0, image?.size.height ?? 0, ms))
+        }
     }
 }

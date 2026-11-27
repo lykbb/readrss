@@ -21,17 +21,13 @@ struct SettingsView: View {
         )
     }
 
-    private var listExcerptBinding: Binding<Bool> {
-        Binding(
-            get: { listDisplayModeRaw == ArticleListDisplayMode.excerpt.rawValue },
-            set: { listDisplayModeRaw = $0 ? ArticleListDisplayMode.excerpt.rawValue : ArticleListDisplayMode.compact.rawValue }
-        )
-    }
-
     var body: some View {
         TabView {
             Tab("通用", systemImage: "gearshape") {
                 general
+            }
+            Tab("外观", systemImage: "paintbrush") {
+                appearanceSettings
             }
             Tab("阅读", systemImage: "textformat") {
                 reading
@@ -46,13 +42,29 @@ struct SettingsView: View {
         .frame(width: 560, height: 560)
     }
 
+    private var appearanceSettings: some View {
+        Form {
+            Section {
+                Picker("外观", selection: $appearance) {
+                    ForEach(AppearancePreference.allCases) { item in
+                        Text(item.title).tag(item.rawValue)
+                    }
+                }
+                Picker("文章列表样式", selection: $listDisplayModeRaw) {
+                    ForEach(ArticleListDisplayMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+            } footer: {
+                Text("简洁模式只显示标题，并为每条预留两行标题高度。摘要模式额外预留两行简介。同一模式下所有条目高度保持一致。默认使用简洁模式。")
+            }
+        }
+        .formStyle(.grouped)
+        .padding(8)
+    }
+
     private var general: some View {
         Form {
-            Picker("外观", selection: $appearance) {
-                ForEach(AppearancePreference.allCases) { item in
-                    Text(item.title).tag(item.rawValue)
-                }
-            }
             Section {
                 Toggle("启动时刷新订阅源", isOn: .constant(false))
                     .disabled(true)
@@ -96,7 +108,6 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
             }
 
-            Toggle("列表显示摘要", isOn: listExcerptBinding)
         }
         .formStyle(.grouped)
         .padding(8)

@@ -67,6 +67,44 @@ enum ReaderTheme {
     static let listRowMetaSpacing: CGFloat = 6
     static let coverCorner: CGFloat = 6
 
+    /// 系统字体一行的排版高度。取 Regular / 指定字重中较大者，避免未读标题用 Semibold 时被裁切。
+    static func listLineHeight(size: CGFloat, weights: [NSFont.Weight] = [.regular]) -> CGFloat {
+        let manager = NSLayoutManager()
+        let heights = weights.map { weight in
+            manager.defaultLineHeight(for: NSFont.systemFont(ofSize: size, weight: weight))
+        }
+        return ceil(heights.max() ?? size)
+    }
+
+    static var listTitleLineHeight: CGFloat {
+        listLineHeight(size: listTitleSize, weights: [.regular, .semibold])
+    }
+
+    static var listTitleBlockHeight: CGFloat {
+        listTitleLineHeight * CGFloat(listRowTitleLines)
+    }
+
+    static var listExcerptLineHeight: CGFloat {
+        listLineHeight(size: listExcerptSize)
+    }
+
+    static var listExcerptBlockHeight: CGFloat {
+        listExcerptLineHeight * CGFloat(listRowExcerptLines)
+    }
+
+    static var listMetaLineHeight: CGFloat {
+        listLineHeight(size: listMetaSize)
+    }
+
+    /// 同一显示模式下所有条目共用的固定高度，已包含上下内边距。
+    static func listRowHeight(showsExcerpt: Bool) -> CGFloat {
+        var top = max(sourceBadge, listTitleBlockHeight)
+        if showsExcerpt {
+            top += listRowInnerSpacing + listExcerptBlockHeight
+        }
+        return (listRowVerticalPadding * 2) + top + listRowMetaSpacing + listMetaLineHeight
+    }
+
     /// 正文区：发布时间与标题的间距、元信息、简介与正文之间的统一节奏。
     static let readerTitleToTime: CGFloat = 10
     static let readerTimeToMeta: CGFloat = 4

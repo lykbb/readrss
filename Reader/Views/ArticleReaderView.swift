@@ -99,11 +99,21 @@ struct ArticleReaderView: View {
                 }
 
                 if let notice = bodyNotice(for: article) {
-                    Text(notice)
-                        .font(typography.metaFont)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(notice)
+                            .font(typography.metaFont)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if appState.canRetryBodyExtraction(article) {
+                            Button("重新提取") {
+                                appState.retryBodyExtraction(id: article.id)
+                            }
+                            .buttonStyle(.plain)
+                            .font(typography.metaFont)
+                            .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.top, 8)
                 }
 
                 if let excerpt {
@@ -173,7 +183,7 @@ struct ArticleReaderView: View {
         if appState.articleBodyNoticeID == article.id, let notice = appState.articleBodyNotice, !notice.isEmpty {
             return notice
         }
-        switch article.bodyStatus {
+        switch appState.resolvedBodyStatus(for: article.id) {
         case .failed:
             return "未能提取完整正文。可以点击标题在当前阅读栏查看原网页。"
         default:
@@ -549,6 +559,7 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
     private var loaded: NSImage?
     private var failed = false
     private var loading = false
+    private var waitedLong = false
     private var displaySize = NSSize(width: 120, height: 80)
     private let urlString: String
     private let referer: String
@@ -583,11 +594,25 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
         }
         NSColor.secondaryLabelColor.withAlphaComponent(0.12).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        let message: String
         if failed {
-            let symbol = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
-            let icon = NSRect(x: rect.midX - 8, y: rect.midY - 8, width: 16, height: 16)
-            symbol?.draw(in: icon)
+            message = "图片加载失败，点击重试"
+        } else if waitedLong {
+            message = "正在加载图片…"
+        } else {
+            message = ""
         }
+        guard !message.isEmpty else { return }
+        let text = NSAttributedString(string: message, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ])
+        let size = text.size()
+        let origin = NSPoint(
+            x: rect.midX - size.width / 2,
+            y: rect.midY - size.height / 2
+        )
+        text.draw(at: origin)
     }
 
     override func cellFrame(for textContainer: NSTextContainer, proposedLineFragment lineFrag: NSRect, glyphPosition position: NSPoint, characterIndex charIndex: Int) -> NSRect {
@@ -595,9 +620,16 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
         if let loaded {
             displaySize = fittedSize(loaded.size, maxWidth: maxWidth)
         } else {
-            displaySize = NSSize(width: min(maxWidth, 240), height: 80)
+            displaySize = NSSize(width: min(maxWidth, 280), height: failed || waitedLong ? 72 : 80)
         }
         return NSRect(x: 0, y: 0, width: displaySize.width, height: displaySize.height)
+    }
+
+    override func wantsToTrackMouse() -> Bool { true }
+
+    override func trackMouse(with theEvent: NSEvent, in cellFrame: NSRect, of controlView: NSView?, untilMouseUp flag: Bool) -> Bool {
+        if failed { startLoading(force: true) }
+        return true
     }
 
     private func fittedSize(_ size: NSSize, maxWidth: CGFloat) -> NSSize {
@@ -608,22 +640,38 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
         return NSSize(width: ceil(drawWidth), height: ceil(drawHeight))
     }
 
-    private func startLoading() {
-        guard !loading else { return }
+    private func startLoading(force: Bool = false) {
+        if loading && !force { return }
         loading = true
+        failed = false
+        waitedLong = false
+        loaded = nil
         let urlString = self.urlString
         let referer = self.referer
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            if self.loading, self.loaded == nil, !self.failed {
+                self.waitedLong = true
+                self.onUpdate()
+            }
+        }
         Task {
             guard let remote = URL(string: urlString) else {
-                await MainActor.run { self.failed = true; self.onUpdate() }
+                await MainActor.run {
+                    self.loading = false
+                    self.failed = true
+                    self.onUpdate()
+                }
                 return
             }
             do {
-                let image = try await ImageFetcher.shared.image(for: remote, referer: referer)
+                let image = try await ImageFetcher.shared.image(for: remote, referer: referer, priority: .visible, force: force)
                 await MainActor.run {
+                    self.loading = false
                     if let image {
                         self.loaded = image
                         self.failed = false
+                        self.waitedLong = false
                     } else {
                         self.failed = true
                     }
@@ -631,6 +679,7 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
                 }
             } catch {
                 await MainActor.run {
+                    self.loading = false
                     self.failed = true
                     self.onUpdate()
                 }

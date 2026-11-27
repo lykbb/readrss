@@ -45,17 +45,104 @@ enum HTMLContent {
     }
 
     static func inferStatus(plainText text: String, html: String, usedFullContentField: Bool) -> ArticleBodyStatus {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .failed : .summary
+        inferStatus(blocks: blocks(from: html), usedFullContentField: usedFullContentField, rawHTML: html)
+    }
+
+    static func inferStatus(blocks: [ArticleBlock], usedFullContentField: Bool, rawHTML: String? = nil) -> ArticleBodyStatus {
+        let trimmed = plainText(from: blocks).trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = imageCount(in: blocks)
+        let hasStructure = hasCodeOrTable(in: blocks)
+        if trimmed.isEmpty && images == 0 {
+            let html = rawHTML?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return html.isEmpty ? .failed : .summary
+        }
+        // 仅图片或几乎没有文字的配图帖，仍是完整正文，不能因字数判失败。
+        if images > 0 && (trimmed.isEmpty || looksLikeMediaFilenameStub(trimmed)) {
+            return .complete
         }
         if usedFullContentField {
             // 已使用完整正文栏时，只在文末带有「阅读全文」一类明确截断标记时才判为摘要。
             if hasExplicitTruncationMark(trimmed) { return .summary }
             return .complete
         }
-        if looksTruncated(trimmed) { return .summary }
+        if looksTruncated(trimmed) && images == 0 && !hasStructure { return .summary }
+        if looksLikeMediaFilenameStub(trimmed) && images == 0 { return .summary }
+        if isTeaserLike(text: trimmed, imageCount: images, hasStructure: hasStructure) { return .summary }
         return .complete
+    }
+
+    static func imageCount(in blocks: [ArticleBlock]) -> Int {
+        blocks.reduce(0) { count, block in
+            if case .image = block.kind { return count + 1 }
+            if case .cover = block.kind { return count + 1 }
+            return count
+        }
+    }
+
+    static func imageCount(in html: String, baseURL: URL? = nil) -> Int {
+        imageCount(in: blocks(from: html, baseURL: baseURL))
+    }
+
+    static func hasCodeOrTable(in blocks: [ArticleBlock]) -> Bool {
+        blocks.contains { block in
+            switch block.kind {
+            case .code, .table: return true
+            default: return false
+            }
+        }
+    }
+
+    static func hasDisplayableBody(_ blocks: [ArticleBlock]) -> Bool {
+        if imageCount(in: blocks) > 0 { return true }
+        if hasCodeOrTable(in: blocks) { return true }
+        return !plainText(from: blocks).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func isTeaserLike(text: String, imageCount: Int, hasStructure: Bool) -> Bool {
+        if imageCount > 0 || hasStructure { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if looksLikeMediaFilenameStub(trimmed) { return true }
+        return trimmed.count < 400
+    }
+
+    static func looksLikeChromeText(_ text: String) -> Bool {
+        let tokens = ["隐藏勋章", "隐藏头衔", "成长值", "条回复", "发表回复", "leave a reply", "add a comment"]
+        let lower = text.lowercased()
+        return tokens.contains { lower.contains($0.lowercased()) }
+    }
+
+    static func looksLikeMediaFilenameStub(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let pattern = #"^(?i)((image|img|photo|pic|untitled|file)[-_]?\d*\.(jpg|jpeg|png|gif|webp|avif|svg|bmp))(\b|\s|$)"#
+        return trimmed.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static func shouldExpandFromOriginal(
+        status: ArticleBodyStatus,
+        source: ArticleContentSource,
+        blocks: [ArticleBlock],
+        hasURL: Bool,
+        force: Bool = false
+    ) -> Bool {
+        guard hasURL else { return false }
+        if force { return true }
+        if source == .page && (status == .complete || status == .failed) { return false }
+        let text = plainText(from: blocks)
+        let images = imageCount(in: blocks)
+        let structured = hasCodeOrTable(in: blocks)
+        let displayable = hasDisplayableBody(blocks)
+        if status == .summary { return true }
+        if !displayable { return true }
+        if status == .failed && source != .page { return true }
+        if source == .rss, isTeaserLike(text: text, imageCount: images, hasStructure: structured) {
+            return true
+        }
+        if source == .rss, looksLikeMediaFilenameStub(text), images == 0 {
+            return true
+        }
+        return false
     }
 
     private static func hasExplicitTruncationMark(_ text: String) -> Bool {
@@ -81,19 +168,30 @@ enum HTMLContent {
     }
 
     static func isRicher(_ candidate: String, than existing: String) -> Bool {
-        let newText = plainText(from: candidate)
-        let oldText = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-        if newText.isEmpty { return false }
-        if oldText.isEmpty { return true }
-        if hasStructuralMarkup(candidate) && !hasStructuralMarkup(existing) && newText.count >= oldText.count {
+        let newBlocks = blocks(from: candidate)
+        let oldLooksHTML = existing.localizedCaseInsensitiveContains("<")
+        let oldBlocks = oldLooksHTML ? blocks(from: existing) : []
+        let newText = plainText(from: newBlocks)
+        let oldText = oldLooksHTML ? plainText(from: oldBlocks) : existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newImages = imageCount(in: newBlocks)
+        let oldImages = imageCount(in: oldBlocks)
+        if newText.isEmpty && newImages == 0 { return false }
+        if oldText.isEmpty && oldImages == 0 { return true }
+        if looksLikeChromeText(oldText) && !looksLikeChromeText(newText) && (!newText.isEmpty || newImages > 0) {
             return true
         }
+        if newImages > oldImages && !looksLikeChromeText(newText) { return true }
+        if hasStructuralMarkup(candidate) && !hasStructuralMarkup(existing) && (newText.count >= oldText.count || newImages >= oldImages) {
+            return true
+        }
+        if newText.isEmpty { return false }
+        if oldText.isEmpty { return true }
         return newText.count >= max(oldText.count + 80, Int(Double(oldText.count) * 1.25))
     }
 
     static func hasStructuralMarkup(_ html: String) -> Bool {
         let lower = html.lowercased()
-        for token in ["<pre", "<table", "<blockquote", "<ul", "<ol", "<code", "<h1", "<h2", "<h3"] {
+        for token in ["<pre", "<table", "<blockquote", "<ul", "<ol", "<code", "<h1", "<h2", "<h3", "<img", "<figure", "<picture"] {
             if lower.contains(token) { return true }
         }
         return false
@@ -106,6 +204,7 @@ enum HTMLContent {
         var currentKind = "p"
         var currentCallout: ArticleCalloutStyle? = nil
         var bullets: [String] = []
+        var lastPictureSource: String? = nil
 
         func collapseParagraph(_ raw: String) -> String {
             let marker = "\u{E000}"
@@ -243,12 +342,27 @@ enum HTMLContent {
                         } else {
                             flushParagraph()
                         }
+                    case "picture":
+                        if isClose { lastPictureSource = nil }
+                    case "source":
+                        if !isClose, let source = imageSource(from: parsed.attributes) {
+                            lastPictureSource = source
+                        }
                     case "img":
-                        if let source = imageSource(from: parsed.attributes), let url = resolveURL(source, base: baseURL) {
-                            let caption = parsed.attributes["alt"] ?? parsed.attributes["title"] ?? ""
+                        var attributes = parsed.attributes
+                        if let lastPictureSource {
+                            if attributes["srcset"] == nil && attributes["data-srcset"] == nil {
+                                attributes["data-srcset"] = lastPictureSource
+                            } else if attributes["data-src"] == nil {
+                                attributes["data-src"] = lastPictureSource
+                            }
+                        }
+                        if let source = imageSource(from: attributes), let url = resolveURL(source, base: baseURL) {
+                            let caption = attributes["alt"] ?? attributes["title"] ?? parsed.attributes["alt"] ?? parsed.attributes["title"] ?? ""
                             flushParagraph()
                             result.append(ArticleBlock(id: UUID(), kind: .image(url: url, caption: decodeEntities(caption))))
                         }
+                        lastPictureSource = nil
                     case "a", "code", "kbd", "em", "i", "strong", "b":
                         // Keep inline markup in the current buffer so links and code survive flush.
                         current.append(String(html[index..<parsed.end]))
@@ -522,27 +636,63 @@ enum HTMLContent {
         return result
     }
 
-    private static func imageSource(from attributes: [String: String]) -> String? {
-        let keys = ["src", "data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-url", "data-original-src"]
-        for key in keys {
-            if let value = attributes[key], isUsableImageURL(value) {
-                return value
-            }
+    static func imageSource(from attributes: [String: String]) -> String? {
+        var candidates: [(String, Int)] = []
+        func consider(_ raw: String?, bonus: Int) {
+            guard let raw, isUsableImageURL(raw) else { return }
+            var score = bonus
+            if isPlaceholderImageURL(raw) { score -= 120 }
+            candidates.append((raw, score))
         }
-        if let srcset = attributes["srcset"] ?? attributes["data-srcset"] {
-            if let first = srcset.split(whereSeparator: { $0 == "," }).first {
-                let url = first.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
-                if isUsableImageURL(url) { return url }
-            }
+        let lazyKeys = ["data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-url", "data-original-src"]
+        for key in lazyKeys {
+            consider(attributes[key], bonus: 30)
         }
-        return nil
+        consider(bestSrcsetURL(attributes["data-srcset"]), bonus: 25)
+        consider(bestSrcsetURL(attributes["srcset"]), bonus: 20)
+        consider(attributes["src"], bonus: 8)
+        return candidates.max(by: { $0.1 < $1.1 })?.0
     }
 
-    private static func isUsableImageURL(_ raw: String) -> Bool {
+    static func bestSrcsetURL(_ srcset: String?) -> String? {
+        guard let srcset, !srcset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var best: (String, Int)?
+        for part in srcset.split(separator: ",") {
+            let bits = part.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard let url = bits.first, isUsableImageURL(url) else { continue }
+            var width = 0
+            if bits.count > 1 {
+                let descriptor = bits[1].lowercased()
+                if descriptor.hasSuffix("w"), let value = Int(descriptor.dropLast()) {
+                    width = value
+                } else if descriptor.hasSuffix("x"), let value = Double(descriptor.dropLast()) {
+                    width = Int(value * 1000)
+                }
+            }
+            if best == nil || width >= best!.1 {
+                best = (url, width)
+            }
+        }
+        return best?.0
+    }
+
+    static func isUsableImageURL(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed.hasPrefix("data:") || trimmed == "#" { return false }
-        if trimmed.contains("spacer.") || trimmed.contains("blank.") { return false }
+        if trimmed.isEmpty || trimmed.hasPrefix("data:") || trimmed == "#" || trimmed.lowercased().hasPrefix("about:") { return false }
+        if isPlaceholderImageURL(trimmed) && !looksLikeAbsoluteImageURL(trimmed) { return false }
         return true
+    }
+
+    static func isPlaceholderImageURL(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("data:") { return true }
+        let tokens = ["spacer.", "blank.", "pixel.", "1x1", "1px", "lazyload", "loading.", "placeholder", "transparent.gif", "transparent.png", "spinner.", "dummy.", "default_image", "grey.gif", "gray.gif"]
+        return tokens.contains { lower.contains($0) }
+    }
+
+    private static func looksLikeAbsoluteImageURL(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//")
     }
 
     private static func resolveURL(_ raw: String, base: URL?) -> String? {
@@ -805,6 +955,50 @@ enum HTMLContent {
         let callouts = blocks(from: calloutHTML)
         if callouts.contains(where: { if case .callout(let style, let rich) = $0.kind { return style == .warning && rich.text.contains("careful") }; return false }) == false {
             failures.append("warning callout missing")
+        }
+
+        let imageOnly = "<p><img src=\"https://example.com/shot.png\" alt=\"\"></p>"
+        if inferStatus(html: imageOnly, usedFullContentField: false) != .complete {
+            failures.append("image-only post should be complete")
+        }
+        if inferStatus(html: "", usedFullContentField: false) != .failed {
+            failures.append("empty html should be failed")
+        }
+        let teaser = "<p>GPT-6 models design protein structures and sequences using reasoning and code.</p>"
+        if inferStatus(html: teaser, usedFullContentField: false) != .summary {
+            failures.append("short description-only teaser should be summary")
+        }
+        if inferStatus(html: "<p>短帖完整结束。</p>", usedFullContentField: false) != .summary {
+            failures.append("short description-only forum post is eligible for expand (summary)")
+        }
+        if inferStatus(html: "<p>短帖完整结束。</p>", usedFullContentField: true) != .complete {
+            failures.append("short complete body in a full-content field should stay complete")
+        }
+        if !looksLikeMediaFilenameStub("image.webp 满屏都是你") {
+            failures.append("image filename stub not detected")
+        }
+        if inferStatus(html: "<p>image.jpg 水一贴</p>", usedFullContentField: false) != .summary {
+            failures.append("filename-only image stub should be summary")
+        }
+
+        let lazy = imageSource(from: [
+            "src": "data:image/svg+xml,%3Csvg%3E",
+            "data-src": "https://cdn.example.com/real.png"
+        ])
+        if lazy != "https://cdn.example.com/real.png" {
+            failures.append("lazy data-src should win over data URI src: \(lazy ?? "nil")")
+        }
+        let srcset = imageSource(from: [
+            "srcset": "https://cdn.example.com/small.jpg 320w, https://cdn.example.com/large.jpg 1200w"
+        ])
+        if srcset != "https://cdn.example.com/large.jpg" {
+            failures.append("srcset should pick the widest candidate: \(srcset ?? "nil")")
+        }
+        if !isRicher("<p>image.webp</p><img src=\"https://sb.example/attachments/image.webp\">", than: "image.webp 满屏都是你") {
+            failures.append("page with a real image should be richer than a filename stub")
+        }
+        if isRicher("<p>短帖完整结束。</p>", than: "短帖完整结束。") {
+            failures.append("same short post should not be treated as richer")
         }
         return failures
     }
