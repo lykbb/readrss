@@ -168,6 +168,7 @@ final class CaptionSession {
         }
         if isFetching { return }
         if !force, track != nil { return }
+        let targetID = video.id
         isFetching = true
         statusMessage = "正在检测并获取字幕…"
         warningMessage = nil
@@ -190,20 +191,27 @@ final class CaptionSession {
                 createdAt: Date(),
                 updatedAt: Date()
             )
-            if track?.textHash != hash {
+            if track?.textHash != hash || self.video?.id != targetID {
                 try CaptionStore.shared.save(track: saved)
+            }
+            guard self.video?.id == targetID else { return }
+            if track?.textHash != hash {
                 apply(track: saved)
             }
             let kindText = saved.kind == .asr ? "自动生成" : "已发布"
             statusMessage = "已获取 \(normalized.count) 条英文字幕（\(kindText)，已整理断句并保存在本地）。"
         } catch let failure as CaptionFetchFailure {
+            guard self.video?.id == targetID else { return }
             warningMessage = failure.userMessage
             statusMessage = nil
         } catch {
+            guard self.video?.id == targetID else { return }
             warningMessage = CaptionFetchFailure.network(error.localizedDescription).userMessage
             statusMessage = nil
         }
-        isFetching = false
+        if self.video?.id == targetID {
+            isFetching = false
+        }
     }
 
     func importCaptions() {
@@ -293,6 +301,8 @@ final class CaptionSession {
             return
         }
         if isTranslating { return }
+        let targetID = video?.id
+        let trackID = track.id
         isTranslating = true
         statusMessage = "正在翻译字幕…"
         warningMessage = nil
@@ -301,6 +311,7 @@ final class CaptionSession {
             let existing = CaptionStore.shared.translations(for: track.id, model: model)
             let results = try await CaptionTranslator.translate(cues: cues, already: existing)
             try CaptionStore.shared.saveTranslations(results, trackID: track.id, model: model)
+            guard self.video?.id == targetID, self.track?.id == trackID else { return }
             var merged: [UUID: String] = existing
             for item in results {
                 merged[item.cueID] = item.text
@@ -317,13 +328,17 @@ final class CaptionSession {
                 statusMessage = "译文已保存到本地，不会重复翻译相同原文。"
             }
         } catch let error as CaptionTranslationError {
+            guard self.video?.id == targetID else { return }
             warningMessage = error.message
             statusMessage = nil
         } catch {
+            guard self.video?.id == targetID else { return }
             warningMessage = "翻译失败：\(error.localizedDescription)"
             statusMessage = nil
         }
-        isTranslating = false
+        if self.video?.id == targetID {
+            isTranslating = false
+        }
     }
 
     func prepareMode(_ mode: CaptionDisplayMode) {

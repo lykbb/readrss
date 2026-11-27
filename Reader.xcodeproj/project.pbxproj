@@ -36,6 +36,7 @@
 		A1B2C3D4E5F6080000000085 /* VideoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000084 /* VideoStore.swift */; };
 		A1B2C3D4E5F6080000000087 /* EmbeddedVideoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000086 /* EmbeddedVideoPlayer.swift */; };
 		A1B2C3D4E5F60800000000B1 /* VideoPlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000B0 /* VideoPlayerSession.swift */; };
+		A1B2C3D4E5F60800000000F9 /* VideoModuleExercise.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000F8 /* VideoModuleExercise.swift */; };
 		A1B2C3D4E5F6080000000089 /* VideoListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000088 /* VideoListView.swift */; };
 		A1B2C3D4E5F6080000000091 /* VideoReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000090 /* VideoReaderView.swift */; };
 		A1B2C3D4E5F60800000000E1 /* CaptionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000E0 /* CaptionModels.swift */; };
@@ -84,6 +85,7 @@
 		A1B2C3D4E5F6080000000084 /* VideoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoStore.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000086 /* EmbeddedVideoPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedVideoPlayer.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60800000000B0 /* VideoPlayerSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerSession.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000F8 /* VideoModuleExercise.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoModuleExercise.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000088 /* VideoListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoListView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000090 /* VideoReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoReaderView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60800000000E0 /* CaptionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionModels.swift; sourceTree = "<group>"; };
@@ -211,6 +213,7 @@
 				A1B2C3D4E5F6080000000084 /* VideoStore.swift */,
 				A1B2C3D4E5F6080000000086 /* EmbeddedVideoPlayer.swift */,
 				A1B2C3D4E5F60800000000B0 /* VideoPlayerSession.swift */,
+				A1B2C3D4E5F60800000000F8 /* VideoModuleExercise.swift */,
 				A1B2C3D4E5F60800000000F4 /* YouTubeWebsiteLoginSession.swift */,
 			);
 			path = Video;
@@ -331,6 +334,7 @@
 				A1B2C3D4E5F6080000000085 /* VideoStore.swift in Sources */,
 				A1B2C3D4E5F6080000000087 /* EmbeddedVideoPlayer.swift in Sources */,
 				A1B2C3D4E5F60800000000B1 /* VideoPlayerSession.swift in Sources */,
+				A1B2C3D4E5F60800000000F9 /* VideoModuleExercise.swift in Sources */,
 				A1B2C3D4E5F6080000000089 /* VideoListView.swift in Sources */,
 				A1B2C3D4E5F6080000000091 /* VideoReaderView.swift in Sources */,
 				A1B2C3D4E5F60800000000E1 /* CaptionModels.swift in Sources */,

@@ -62,6 +62,7 @@ final class AppState {
         guard !didStart else { return }
         didStart = true
         Task { await bootstrap() }
+        Task { _ = await refreshVideoMetadataFromSource() }
     }
 
     func feed(for id: UUID) -> Feed? {
@@ -424,7 +425,7 @@ final class AppState {
         if position >= 0 {
             videos[index].playbackPosition = position
         }
-        if let duration, duration > 0 {
+        if let duration, duration.isFinite, duration > 0 {
             videos[index].durationSeconds = duration
         }
         videos[index].lastPlayedAt = now
@@ -434,6 +435,73 @@ final class AppState {
             visibleVideos[visible].lastPlayedAt = videos[index].lastPlayedAt
         }
         VideoStore.shared.updatePlayback(id: id, position: position, duration: duration)
+    }
+
+    /// 用平台来源重新核实时长等元数据。不硬编码数值，也不改写播放进度。
+    @discardableResult
+    func refreshVideoMetadataFromSource() async -> [VideoMetadataRepair] {
+        let items = videos
+        var repairs: [VideoMetadataRepair] = []
+        var changedIDs: Set<UUID> = []
+        for item in items {
+            let link = VideoLinkParser.parse(item.canonicalURL) ?? VideoLinkParser.parse(item.originalURL)
+            guard let link else {
+                repairs.append(
+                    VideoMetadataRepair(
+                        videoID: item.videoID,
+                        platform: item.platform.rawValue,
+                        title: item.title,
+                        previousDuration: item.durationSeconds,
+                        sourceDuration: nil,
+                        didUpdateDuration: false,
+                        didUpdateTitle: false
+                    )
+                )
+                continue
+            }
+            let metadata = await VideoMetadataService.fetch(for: link)
+            var updated = item
+            var didDuration = false
+            var didTitle = false
+            if let duration = metadata.durationSeconds, duration.isFinite, duration > 0 {
+                let differs = item.durationSeconds.map { abs($0 - duration) >= 1 } ?? true
+                if differs {
+                    updated.durationSeconds = duration
+                    didDuration = true
+                }
+            }
+            let placeholders: Set<String> = ["YouTube 视频", "哔哩哔哩视频"]
+            if placeholders.contains(item.title), !metadata.title.isEmpty, metadata.title != item.title {
+                updated.title = metadata.title
+                didTitle = true
+            }
+            if item.author.isEmpty, !metadata.author.isEmpty {
+                updated.author = metadata.author
+            }
+            if item.thumbnailURL.isEmpty, !metadata.thumbnailURL.isEmpty {
+                updated.thumbnailURL = metadata.thumbnailURL
+            }
+            if didDuration || didTitle || updated.author != item.author || updated.thumbnailURL != item.thumbnailURL {
+                updated.updatedAt = Date()
+                try? VideoStore.shared.replaceMetadata(updated)
+                changedIDs.insert(item.id)
+            }
+            repairs.append(
+                VideoMetadataRepair(
+                    videoID: item.videoID,
+                    platform: item.platform.rawValue,
+                    title: didTitle ? updated.title : item.title,
+                    previousDuration: item.durationSeconds,
+                    sourceDuration: metadata.durationSeconds,
+                    didUpdateDuration: didDuration,
+                    didUpdateTitle: didTitle
+                )
+            )
+        }
+        if !changedIDs.isEmpty {
+            reloadVideos()
+        }
+        return repairs
     }
 
     func presentNewFolder(parent: Folder? = nil) {

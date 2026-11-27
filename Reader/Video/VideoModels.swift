@@ -66,3 +66,14 @@ struct VideoMetadata: Sendable {
     var durationSeconds: Double?
     var thumbnailURL: String
 }
+
+
+struct VideoMetadataRepair: Sendable {
+    let videoID: String
+    let platform: String
+    let title: String
+    let previousDuration: Double?
+    let sourceDuration: Double?
+    let didUpdateDuration: Bool
+    let didUpdateTitle: Bool
+}

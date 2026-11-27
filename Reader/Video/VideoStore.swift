@@ -131,6 +131,10 @@ final class VideoStore: Sendable {
         }
     }
 
+    func replaceMetadata(_ item: VideoItem) throws {
+        try updateMetadata(item)
+    }
+
     private func updateMetadata(_ item: VideoItem) throws {
         try database.write { db in
             let sql = """

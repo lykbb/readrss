@@ -156,8 +156,14 @@ struct YouTubePlayerAdapter: VideoPlayerAdapter {
         <div class="embed-container"><div id="player"></div></div>
         <script>
         var player = null;
-        function playbackID() {
-            if (window.__readerPlaybackID) return window.__readerPlaybackID;
+        function mediaPlaybackID() {
+            try {
+                var p = window.player || (typeof player !== 'undefined' ? player : null);
+                if (p && typeof p.getVideoData === 'function') {
+                    var data = p.getVideoData();
+                    if (data && data.video_id) return String(data.video_id);
+                }
+            } catch (e) {}
             var path = String(location.pathname || '');
             var idx = path.indexOf('/embed/');
             if (idx >= 0) {
@@ -171,7 +177,9 @@ struct YouTubePlayerAdapter: VideoPlayerAdapter {
         }
         function post(payload) {
             try {
-                if (payload && !payload.video) payload.video = playbackID();
+                if (!payload) return;
+                var mediaID = mediaPlaybackID();
+                if (mediaID) payload.video = mediaID;
                 window.webkit.messageHandlers.player.postMessage(payload);
             } catch (e) {}
         }
@@ -240,10 +248,14 @@ struct YouTubePlayerAdapter: VideoPlayerAdapter {
                 }
             });
         }
+        var resizeTimer = null;
         window.onresize = function() {
-            if (player && player.setSize) {
-                try { player.setSize(window.innerWidth, window.innerHeight); } catch (e) {}
-            }
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(function() {
+                if (player && player.setSize) {
+                    try { player.setSize(window.innerWidth, window.innerHeight); } catch (e) {}
+                }
+            }, 160);
         };
         setInterval(function() {
             if (!player || typeof player.getCurrentTime !== 'function') return;
@@ -396,8 +408,14 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
         if (window.__readerYTHook) return;
         if (!/(^|\\.)youtube\\.com$|(^|\\.)youtube-nocookie\\.com$/.test(location.hostname)) return;
         window.__readerYTHook = true;
-        function playbackID() {
-            if (window.__readerPlaybackID) return window.__readerPlaybackID;
+        function mediaPlaybackID() {
+            try {
+                var p = window.player || (typeof player !== 'undefined' ? player : null);
+                if (p && typeof p.getVideoData === 'function') {
+                    var data = p.getVideoData();
+                    if (data && data.video_id) return String(data.video_id);
+                }
+            } catch (e) {}
             var path = String(location.pathname || '');
             var idx = path.indexOf('/embed/');
             if (idx >= 0) {
@@ -411,7 +429,9 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
         }
         function post(payload) {
             try {
-                if (payload && !payload.video) payload.video = playbackID();
+                if (!payload) return;
+                var mediaID = mediaPlaybackID();
+                if (mediaID) payload.video = mediaID;
                 window.webkit.messageHandlers.player.postMessage(payload);
             } catch (e) {}
         }
@@ -472,8 +492,14 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
         if (window.__readerPlayerHook) return;
         if (!/(^|\\.)bilibili\\.com$/.test(location.hostname)) return;
         window.__readerPlayerHook = true;
-        function playbackID() {
-            if (window.__readerPlaybackID) return window.__readerPlaybackID;
+        function mediaPlaybackID() {
+            try {
+                var p = window.player || (typeof player !== 'undefined' ? player : null);
+                if (p && typeof p.getVideoData === 'function') {
+                    var data = p.getVideoData();
+                    if (data && data.video_id) return String(data.video_id);
+                }
+            } catch (e) {}
             var path = String(location.pathname || '');
             var idx = path.indexOf('/embed/');
             if (idx >= 0) {
@@ -487,7 +513,9 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
         }
         function post(payload) {
             try {
-                if (payload && !payload.video) payload.video = playbackID();
+                if (!payload) return;
+                var mediaID = mediaPlaybackID();
+                if (mediaID) payload.video = mediaID;
                 window.webkit.messageHandlers.player.postMessage(payload);
             } catch (e) {}
         }
@@ -535,9 +563,21 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
             var entry = { url: String(url || ''), text: String(text) };
             window.__readerCaptionCache.push(entry);
             try {
+                var videoID = '';
+                try {
+                    if (window.player && typeof window.player.getVideoData === 'function') {
+                        var data = window.player.getVideoData();
+                        if (data && data.video_id) videoID = String(data.video_id);
+                    }
+                } catch (e2) {}
+                if (!videoID) {
+                    var path = String(location.pathname || '');
+                    var idx = path.indexOf('/embed/');
+                    if (idx >= 0) videoID = path.substring(idx + 7).split('/')[0].split('?')[0];
+                }
                 window.webkit.messageHandlers.player.postMessage({
                     type: 'captions',
-                    video: window.__readerPlaybackID || '',
+                    video: videoID,
                     url: entry.url.slice(0, 400),
                     body: entry.text
                 });
@@ -601,6 +641,7 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
         private var currentPlatform: VideoPlatform = .youtube
         private var didFallbackToEmbed = false
         private var eventGeneration: UInt64 = 0
+        var documentURLOverride: URL?
         private var restoreAttempts = 0
         private var loadTimeoutTask: Task<Void, Never>?
         fileprivate var captionContinuations: [CheckedContinuation<[CaptionCue], Never>] = []
@@ -757,8 +798,9 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
             }
             webView.navigationDelegate = self
             webView.uiDelegate = self
-            let escaped = item.videoID.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
-            webView.evaluateJavaScript("window.__readerPlaybackID = '\(escaped)';")
+            // 不要在旧文档上改写 __readerPlaybackID。否则旧页面的计时器会带着新 ID
+            // 和新文档尚未出现时的旧时长一起上报，把上一条视频的数据写到当前条目。
+            VideoPlayerSession.shared.noteLoadStart()
             VideoPlayerLog.write("player load start platform=\(item.platform.rawValue) video=\(item.videoID) generation=\(generation) position=\(item.playbackPosition)")
             VideoPlayerFactory.adapter(for: item.platform).load(
                 into: webView,
@@ -802,24 +844,45 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
             handlePlayerEvent(body, type: type)
         }
 
+        var eventDocumentURL: URL? { documentURLOverride ?? webView?.url }
+
+        func acceptsPlaybackEvent(messageVideo: String, type: String) -> Bool {
+            if tearingDown { return false }
+            if messageVideo.isEmpty || messageVideo != currentVideoID {
+                return false
+            }
+            if let url = eventDocumentURL {
+                return isPlayerDocument(url, platform: currentPlatform, videoID: currentVideoID)
+            }
+            // 单元测试没有 WKWebView 时，只按资源 ID 判断。
+            return webView == nil
+        }
+
         func handlePlayerEvent(_ body: [String: Any], type: String) {
             let messageVideo = body["video"] as? String ?? ""
-            if !messageVideo.isEmpty, messageVideo != currentVideoID {
-                VideoPlayerLog.write("ignored stale player event type=\(type) eventVideo=\(messageVideo) current=\(currentVideoID)")
-                return
-            }
             if type == "captions" {
+                if !messageVideo.isEmpty, messageVideo != currentVideoID {
+                    VideoPlayerLog.write("ignored stale caption event eventVideo=\(messageVideo) current=\(currentVideoID)")
+                    return
+                }
+                if let url = eventDocumentURL, !isPlayerDocument(url, platform: currentPlatform, videoID: currentVideoID) {
+                    VideoPlayerLog.write("ignored caption event on leftover document current=\(currentVideoID)")
+                    return
+                }
                 handleCaptionPayload(body)
                 return
             }
-            if type == "time" || type == "state" {
-                if messageVideo.isEmpty, !isPlayerDocument(webView?.url, platform: currentPlatform, videoID: currentVideoID) {
-                    VideoPlayerLog.write("ignored untagged player event on leftover document type=\(type)")
-                    return
-                }
-                if !didReady {
-                    markReady(current: doubleValue(body["current"]), duration: doubleValue(body["duration"]), note: "implicit")
-                }
+            if type == "debug" {
+                let origin = body["origin"] as? String ?? ""
+                let href = body["href"] as? String ?? ""
+                let referrer = body["referrer"] as? String ?? ""
+                let note = body["note"] as? String ?? ""
+                VideoPlayerLog.write("player debug video=\(currentVideoID) origin=\(VideoPlayerNavigationLogger.sanitizedURLString(origin)) href=\(VideoPlayerNavigationLogger.sanitizedURLString(href)) referrer=\(VideoPlayerNavigationLogger.sanitizedURLString(referrer)) \(note)")
+                return
+            }
+            if !acceptsPlaybackEvent(messageVideo: messageVideo, type: type) {
+                VideoPlayerLog.write("ignored stale player event type=\(type) eventVideo=\(messageVideo) current=\(currentVideoID) document=\(VideoPlayerNavigationLogger.sanitizedURLString(eventDocumentURL?.absoluteString ?? "nil"))")
+                return
             }
             let current = doubleValue(body["current"])
             let duration = doubleValue(body["duration"])
@@ -827,28 +890,24 @@ struct EmbeddedVideoPlayer: NSViewRepresentable {
             if duration > 0 { lastDuration = duration }
             switch type {
             case "ready":
-                if messageVideo.isEmpty, let url = webView?.url, !isPlayerDocument(url, platform: currentPlatform, videoID: currentVideoID) {
-                    VideoPlayerLog.write("ignored ready on leftover document video=\(currentVideoID) url=\(VideoPlayerNavigationLogger.sanitizedURLString(url.absoluteString))")
-                    return
-                }
                 markReady(current: current, duration: duration, note: body["note"] as? String ?? "")
             case "time":
+                if !didReady {
+                    markReady(current: current, duration: duration, note: "implicit")
+                }
                 emitProgress(for: currentID, position: lastPosition, duration: lastDuration)
             case "state":
                 let state = intValue(body["state"])
                 VideoPlayerLog.write("onStateChange platform=\(currentPlatform.rawValue) video=\(currentVideoID) state=\(state) current=\(current) duration=\(duration)")
+                if !didReady {
+                    markReady(current: current, duration: duration, note: "implicit")
+                }
                 emitProgress(for: currentID, position: lastPosition, duration: lastDuration)
             case "error":
                 let code = intValue(body["code"])
                 let note = body["note"] as? String ?? ""
                 VideoPlayerLog.write("onError platform=\(currentPlatform.rawValue) video=\(currentVideoID) code=\(code) \(note)")
                 handlePlayerError(code: code, note: note)
-            case "debug":
-                let origin = body["origin"] as? String ?? ""
-                let href = body["href"] as? String ?? ""
-                let referrer = body["referrer"] as? String ?? ""
-                let note = body["note"] as? String ?? ""
-                VideoPlayerLog.write("player debug video=\(currentVideoID) origin=\(VideoPlayerNavigationLogger.sanitizedURLString(origin)) href=\(VideoPlayerNavigationLogger.sanitizedURLString(href)) referrer=\(VideoPlayerNavigationLogger.sanitizedURLString(referrer)) \(note)")
             default:
                 VideoPlayerLog.write("player message type=\(type) video=\(currentVideoID) body=\(body)")
             }

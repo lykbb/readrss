@@ -27,6 +27,7 @@ struct ReaderApp: App {
                     CaptionExercise.runIfNeeded(appState: appState, session: CaptionSession.shared)
                     VideoLayoutExercise.runIfNeeded(appState: appState)
                     PlayerIntegrityExercise.runIfNeeded()
+                    VideoModuleExercise.runIfNeeded(appState: appState)
                     LaunchScreenshot.captureIfRequested(appState: appState, scheme: resolvedScheme)
                 }
         }

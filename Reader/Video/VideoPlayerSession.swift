@@ -51,19 +51,28 @@ final class VideoPlayerSession {
         idleTask = nil
         bindCount += 1
 
-        if let coordinator, let view = webView, view.superview === host, coordinator.currentID == item.id,
+        let fullscreenActive = PlayerFullscreenSession.shared.isActive
+
+        if let coordinator, let view = webView, coordinator.currentID == item.id,
            coordinator.currentVideoID == item.videoID {
             coordinator.onProgress = onProgress
             coordinator.onReady = onReady
             coordinator.onError = onError
             coordinator.onLoadState = onLoadState
-            if view.frame != host.bounds {
-                view.frame = host.bounds
+            hostView = host
+            if fullscreenActive, view.superview !== host {
+                VideoPlayerLog.write("bind skipped reparent during fullscreen video=\(item.videoID)")
+                return
             }
-            if !coordinator.didReady {
-                coordinator.attachExistingOrLoad(item: item)
+            if view.superview === host {
+                if PlayerGeometry.framesDiffer(view.frame, host.bounds) {
+                    view.frame = host.bounds
+                }
+                if !coordinator.didReady {
+                    coordinator.attachExistingOrLoad(item: item)
+                }
+                return
             }
-            return
         }
 
         let coordinator = self.coordinator ?? EmbeddedVideoPlayer.PlayerCoordinator(
@@ -95,18 +104,30 @@ final class VideoPlayerSession {
         view.clipsToBounds = true
         view.wantsLayer = true
         view.layer?.masksToBounds = true
+        hostView = host
+        if fullscreenActive, view.superview !== host, coordinator.currentID == item.id,
+           coordinator.currentVideoID == item.videoID {
+            VideoPlayerLog.write("bind kept fullscreen webview video=\(item.videoID)")
+            return
+        }
         if view.superview !== host {
             view.removeFromSuperview()
             view.frame = host.bounds
             view.autoresizingMask = [.width, .height]
             host.addSubview(view)
         }
-        hostView = host
         coordinator.attachExistingOrLoad(item: item)
     }
 
     func unbind(from host: NSView) {
         guard hostView === host || webView?.superview === host else { return }
+        if PlayerFullscreenSession.shared.isActive, webView?.superview !== host {
+            if hostView === host {
+                hostView = nil
+            }
+            VideoPlayerLog.write("player host unbound during fullscreen, webview kept")
+            return
+        }
         coordinator?.pauseAndFlush()
         if webView?.superview === host {
             webView?.removeFromSuperview()
@@ -131,6 +152,8 @@ final class VideoPlayerSession {
 
     var isFullscreen: Bool { PlayerFullscreenSession.shared.isActive }
 
+    var attachedWebView: WKWebView? { webView }
+
     func toggleFullscreen() {
         PlayerFullscreenSession.shared.toggle(webView: webView, homeHost: hostView)
     }
@@ -152,6 +175,10 @@ final class VideoPlayerSession {
         idleTask = nil
         coordinator?.pauseAndFlush()
         releasePlayer(reason: "app terminated")
+    }
+
+    func noteLoadStart() {
+        loadStartCount += 1
     }
 
     private func scheduleIdleRelease() {
@@ -201,9 +228,20 @@ final class PlayerHostView: NSView {
         clipsToBounds = true
         layer?.masksToBounds = true
         for subview in subviews {
-            subview.frame = bounds
+            if PlayerGeometry.framesDiffer(subview.frame, bounds) {
+                subview.frame = bounds
+            }
             subview.clipsToBounds = true
         }
+    }
+}
+
+enum PlayerGeometry {
+    static func framesDiffer(_ left: NSRect, _ right: NSRect) -> Bool {
+        abs(left.minX - right.minX) > 0.5
+            || abs(left.minY - right.minY) > 0.5
+            || abs(left.width - right.width) > 0.5
+            || abs(left.height - right.height) > 0.5
     }
 }
 
@@ -241,7 +279,7 @@ enum PlayerIntegrityExercise {
         }
     }
 
-    private static func testItem(id: UUID, platform: VideoPlatform, videoID: String, duration: Double) -> VideoItem {
+    static func testItem(id: UUID, platform: VideoPlatform, videoID: String, duration: Double) -> VideoItem {
         VideoItem(
             id: id,
             platform: platform,
@@ -294,6 +332,37 @@ enum PlayerIntegrityExercise {
         if !bilibiliEvents.contains(where: { abs($0.2 - 2056) < 0.1 }) {
             errors.append("bilibili missing own duration")
         }
+
+        // 旧文档尚未离开时，即使事件已带上新资源 ID，也不得把旧时长写给新条目。
+        let spoofEvents: [(UUID, Double, Double)] = {
+            var captured: [(UUID, Double, Double)] = []
+            let isolated = EmbeddedVideoPlayer.PlayerCoordinator(
+                onProgress: { id, position, duration, _ in
+                    captured.append((id, position, duration))
+                },
+                onReady: {},
+                onError: { _, _ in },
+                onLoadState: { _ in }
+            )
+            isolated.documentURLOverride = URL(string: "https://www.youtube.com/embed/SyHM5hNPAEo?start=0")
+            isolated.load(item: youtube)
+            isolated.handlePlayerEvent(["type": "ready", "video": "SyHM5hNPAEo", "current": 10, "duration": 5926], type: "ready")
+            isolated.attachExistingOrLoad(item: bilibili)
+            isolated.handlePlayerEvent(["type": "time", "video": "BV1xx411c7mD", "current": 30, "duration": 5926], type: "time")
+            isolated.handlePlayerEvent(["type": "time", "video": "", "current": 31, "duration": 5926], type: "time")
+            isolated.documentURLOverride = URL(string: "https://player.bilibili.com/player.html?bvid=BV1xx411c7mD")
+            isolated.handlePlayerEvent(["type": "ready", "video": "BV1xx411c7mD", "current": 0, "duration": 2056], type: "ready")
+            isolated.handlePlayerEvent(["type": "time", "video": "BV1xx411c7mD", "current": 8, "duration": 2056], type: "time")
+            return captured
+        }()
+        let spoofedBilibili = spoofEvents.filter { $0.0 == bilibiliID }
+        if spoofedBilibili.contains(where: { abs($0.2 - 5926) < 0.1 }) {
+            errors.append("bilibili received youtube duration 5926 from spoofed ID on leftover document")
+        }
+        if !spoofedBilibili.contains(where: { abs($0.2 - 2056) < 0.1 }) {
+            errors.append("bilibili missing own duration after document matched")
+        }
+
         let leftover = coordinator.isPlayerDocument(URL(string: "https://www.youtube.com/"), platform: .youtube, videoID: "SyHM5hNPAEo")
         let embed = coordinator.isPlayerDocument(URL(string: "https://www.youtube.com/embed/SyHM5hNPAEo?start=0"), platform: .youtube, videoID: "SyHM5hNPAEo")
         if leftover { errors.append("homepage treated as player document") }
@@ -344,7 +413,7 @@ final class PlayerFullscreenSession: NSObject, NSWindowDelegate {
         }
     }
 
-    func enter(webView: WKWebView?, homeHost: NSView?) {
+    func enter(webView: WKWebView?, homeHost: NSView?, fullScreen: Bool = true) {
         guard let webView, !isActive else { return }
         self.webView = webView
         self.homeHost = homeHost
@@ -366,15 +435,25 @@ final class PlayerFullscreenSession: NSObject, NSWindowDelegate {
         container.autoresizingMask = [.width, .height]
         window.contentView = container
         webView.removeFromSuperview()
-        webView.frame = container.bounds
         webView.autoresizingMask = [.width, .height]
         container.addSubview(webView)
+        container.layoutSubtreeIfNeeded()
+        if !container.bounds.isEmpty {
+            webView.frame = container.bounds
+        }
         self.window = window
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.toggleFullScreen(nil)
+        window.acceptsMouseMovedEvents = true
+        if fullScreen {
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(webView)
+            window.toggleFullScreen(nil)
+        } else {
+            window.setFrameOrigin(NSPoint(x: -2400, y: -2400))
+            window.orderBack(nil)
+        }
         NotificationCenter.default.post(name: .readerPlayerFullscreenDidChange, object: true)
-        VideoPlayerLog.write("player entered fullscreen")
+        VideoPlayerLog.write("player entered fullscreen animated=\(fullScreen)")
     }
 
     func exit() {
@@ -405,6 +484,18 @@ final class PlayerFullscreenSession: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         exit()
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard let webView, let container = webView.superview else { return }
+        container.layoutSubtreeIfNeeded()
+        if !container.bounds.isEmpty, PlayerGeometry.framesDiffer(webView.frame, container.bounds) {
+            webView.frame = container.bounds
+        }
+        window?.makeFirstResponder(webView)
+        VideoPlayerLog.write(
+            "player fullscreen settled size=\(Int(container.bounds.width))x\(Int(container.bounds.height))"
+        )
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
