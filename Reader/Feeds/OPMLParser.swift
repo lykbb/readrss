@@ -17,9 +17,9 @@ enum OPMLParser {
         return OPMLDocument(folders: delegate.folders, feeds: delegate.feeds)
     }
 
-    static func parseBundledNetNewsWire() throws -> OPMLDocument {
+    static func parseBundledNetNewsWire() throws -> OPMLDocument? {
         guard let url = Bundle.main.url(forResource: "NetNewsWire", withExtension: "opml") else {
-            throw FeedError.parse("找不到内置的订阅列表")
+            return nil
         }
         return try parse(data: try Data(contentsOf: url))
     }

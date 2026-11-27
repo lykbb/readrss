@@ -15,8 +15,11 @@
 		A1B2C3D4E5F608000000002B /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000002A /* SidebarView.swift */; };
 		A1B2C3D4E5F608000000002D /* ArticleListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000002C /* ArticleListView.swift */; };
 		A1B2C3D4E5F608000000002F /* ArticleReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000002E /* ArticleReaderView.swift */; };
+		A1B2C3D4E5F60800000000D1 /* OriginalPageSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000D0 /* OriginalPageSession.swift */; };
 		A1B2C3D4E5F6080000000031 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000030 /* SettingsView.swift */; };
+		A1B2C3D4E5F60800000000C1 /* LibraryDialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000C0 /* LibraryDialogs.swift */; };
 		A1B2C3D4E5F6080000000033 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000032 /* Components.swift */; };
+		A1B2C3D4E5F6080000000061 /* ReaderSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000060 /* ReaderSplitView.swift */; };
 		A1B2C3D4E5F6080000000035 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000034 /* Theme.swift */; };
 		A1B2C3D4E5F6080000000037 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000036 /* Assets.xcassets */; };
 		A1B2C3D4E5F6080000000041 /* Database.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000040 /* Database.swift */; };
@@ -26,7 +29,26 @@
 		A1B2C3D4E5F6080000000049 /* HTMLContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000048 /* HTMLContent.swift */; };
 		A1B2C3D4E5F608000000004B /* FeedParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004A /* FeedParser.swift */; };
 		A1B2C3D4E5F608000000004D /* FeedRefreshService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */; };
-		A1B2C3D4E5F608000000004F /* NetNewsWire.opml in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004E /* NetNewsWire.opml */; };
+		A1B2C3D4E5F60800000000A1 /* FeedIconService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000A0 /* FeedIconService.swift */; };
+		A1B2C3D4E5F6080000000063 /* LibraryImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000062 /* LibraryImport.swift */; };
+		A1B2C3D4E5F6080000000081 /* VideoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000080 /* VideoModels.swift */; };
+		A1B2C3D4E5F6080000000083 /* VideoLinkParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000082 /* VideoLinkParser.swift */; };
+		A1B2C3D4E5F6080000000085 /* VideoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000084 /* VideoStore.swift */; };
+		A1B2C3D4E5F6080000000087 /* EmbeddedVideoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000086 /* EmbeddedVideoPlayer.swift */; };
+		A1B2C3D4E5F60800000000B1 /* VideoPlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000B0 /* VideoPlayerSession.swift */; };
+		A1B2C3D4E5F6080000000089 /* VideoListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000088 /* VideoListView.swift */; };
+		A1B2C3D4E5F6080000000091 /* VideoReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000090 /* VideoReaderView.swift */; };
+		A1B2C3D4E5F60800000000E1 /* CaptionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000E0 /* CaptionModels.swift */; };
+		A1B2C3D4E5F60800000000E3 /* CaptionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000E2 /* CaptionStore.swift */; };
+		A1B2C3D4E5F60800000000E5 /* SubtitleParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000E4 /* SubtitleParser.swift */; };
+		A1B2C3D4E5F60800000000E7 /* CaptionTextNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000E6 /* CaptionTextNormalizer.swift */; };
+		A1B2C3D4E5F60800000000E9 /* YouTubeCaptionFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000E8 /* YouTubeCaptionFetcher.swift */; };
+		A1B2C3D4E5F60800000000EB /* CaptionTranslator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000EA /* CaptionTranslator.swift */; };
+		A1B2C3D4E5F60800000000ED /* ModelCredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000EC /* ModelCredentialStore.swift */; };
+		A1B2C3D4E5F60800000000EF /* CaptionSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000EE /* CaptionSession.swift */; };
+		A1B2C3D4E5F60800000000F1 /* CaptionPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000F0 /* CaptionPaneView.swift */; };
+		A1B2C3D4E5F60800000000F5 /* YouTubeWebsiteLoginSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000F4 /* YouTubeWebsiteLoginSession.swift */; };
+		A1B2C3D4E5F60800000000F7 /* YouTubeAPIAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000F6 /* YouTubeAPIAuth.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -39,8 +61,11 @@
 		A1B2C3D4E5F608000000002A /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F608000000002C /* ArticleListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArticleListView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F608000000002E /* ArticleReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArticleReaderView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000D0 /* OriginalPageSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalPageSession.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000030 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000C0 /* LibraryDialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDialogs.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000032 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000060 /* ReaderSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderSplitView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000034 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000036 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000038 /* Reader.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Reader.entitlements; sourceTree = "<group>"; };
@@ -51,8 +76,27 @@
 		A1B2C3D4E5F6080000000048 /* HTMLContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLContent.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F608000000004A /* FeedParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedParser.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedRefreshService.swift; sourceTree = "<group>"; };
-		A1B2C3D4E5F608000000004E /* NetNewsWire.opml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = NetNewsWire.opml; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000A0 /* FeedIconService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedIconService.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000062 /* LibraryImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryImport.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000050 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000080 /* VideoModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoModels.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000082 /* VideoLinkParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLinkParser.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000084 /* VideoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000086 /* EmbeddedVideoPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedVideoPlayer.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000B0 /* VideoPlayerSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerSession.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000088 /* VideoListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoListView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6080000000090 /* VideoReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoReaderView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000E0 /* CaptionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionModels.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000E2 /* CaptionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000E4 /* SubtitleParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleParser.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000E6 /* CaptionTextNormalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionTextNormalizer.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000E8 /* YouTubeCaptionFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeCaptionFetcher.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000EA /* CaptionTranslator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionTranslator.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000EC /* ModelCredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelCredentialStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000EE /* CaptionSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionSession.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000F0 /* CaptionPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionPaneView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000F4 /* YouTubeWebsiteLoginSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeWebsiteLoginSession.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000F6 /* YouTubeAPIAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeAPIAuth.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -92,6 +136,8 @@
 				A1B2C3D4E5F6080000000008 /* Views */,
 				A1B2C3D4E5F6080000000051 /* Persistence */,
 				A1B2C3D4E5F6080000000052 /* Feeds */,
+				A1B2C3D4E5F6080000000092 /* Video */,
+				A1B2C3D4E5F60800000000F2 /* Captions */,
 				A1B2C3D4E5F6080000000053 /* Resources */,
 				A1B2C3D4E5F6080000000036 /* Assets.xcassets */,
 				A1B2C3D4E5F6080000000038 /* Reader.entitlements */,
@@ -116,8 +162,13 @@
 				A1B2C3D4E5F608000000002A /* SidebarView.swift */,
 				A1B2C3D4E5F608000000002C /* ArticleListView.swift */,
 				A1B2C3D4E5F608000000002E /* ArticleReaderView.swift */,
+				A1B2C3D4E5F60800000000D0 /* OriginalPageSession.swift */,
+				A1B2C3D4E5F6080000000088 /* VideoListView.swift */,
+				A1B2C3D4E5F6080000000090 /* VideoReaderView.swift */,
 				A1B2C3D4E5F6080000000030 /* SettingsView.swift */,
+				A1B2C3D4E5F60800000000C0 /* LibraryDialogs.swift */,
 				A1B2C3D4E5F6080000000032 /* Components.swift */,
+				A1B2C3D4E5F6080000000060 /* ReaderSplitView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -139,6 +190,8 @@
 				A1B2C3D4E5F6080000000048 /* HTMLContent.swift */,
 				A1B2C3D4E5F608000000004A /* FeedParser.swift */,
 				A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */,
+				A1B2C3D4E5F60800000000A0 /* FeedIconService.swift */,
+				A1B2C3D4E5F6080000000062 /* LibraryImport.swift */,
 			);
 			path = Feeds;
 			sourceTree = "<group>";
@@ -146,9 +199,38 @@
 		A1B2C3D4E5F6080000000053 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
-				A1B2C3D4E5F608000000004E /* NetNewsWire.opml */,
 			);
 			path = Resources;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6080000000092 /* Video */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6080000000080 /* VideoModels.swift */,
+				A1B2C3D4E5F6080000000082 /* VideoLinkParser.swift */,
+				A1B2C3D4E5F6080000000084 /* VideoStore.swift */,
+				A1B2C3D4E5F6080000000086 /* EmbeddedVideoPlayer.swift */,
+				A1B2C3D4E5F60800000000B0 /* VideoPlayerSession.swift */,
+				A1B2C3D4E5F60800000000F4 /* YouTubeWebsiteLoginSession.swift */,
+			);
+			path = Video;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F60800000000F2 /* Captions */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F60800000000E0 /* CaptionModels.swift */,
+				A1B2C3D4E5F60800000000E2 /* CaptionStore.swift */,
+				A1B2C3D4E5F60800000000E4 /* SubtitleParser.swift */,
+				A1B2C3D4E5F60800000000E6 /* CaptionTextNormalizer.swift */,
+				A1B2C3D4E5F60800000000E8 /* YouTubeCaptionFetcher.swift */,
+				A1B2C3D4E5F60800000000EA /* CaptionTranslator.swift */,
+				A1B2C3D4E5F60800000000EC /* ModelCredentialStore.swift */,
+				A1B2C3D4E5F60800000000EE /* CaptionSession.swift */,
+				A1B2C3D4E5F60800000000F0 /* CaptionPaneView.swift */,
+				A1B2C3D4E5F60800000000F6 /* YouTubeAPIAuth.swift */,
+			);
+			path = Captions;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -211,7 +293,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1B2C3D4E5F6080000000037 /* Assets.xcassets in Resources */,
-				A1B2C3D4E5F608000000004F /* NetNewsWire.opml in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -231,8 +312,11 @@
 				A1B2C3D4E5F608000000002B /* SidebarView.swift in Sources */,
 				A1B2C3D4E5F608000000002D /* ArticleListView.swift in Sources */,
 				A1B2C3D4E5F608000000002F /* ArticleReaderView.swift in Sources */,
+				A1B2C3D4E5F60800000000D1 /* OriginalPageSession.swift in Sources */,
 				A1B2C3D4E5F6080000000031 /* SettingsView.swift in Sources */,
+				A1B2C3D4E5F60800000000C1 /* LibraryDialogs.swift in Sources */,
 				A1B2C3D4E5F6080000000033 /* Components.swift in Sources */,
+				A1B2C3D4E5F6080000000061 /* ReaderSplitView.swift in Sources */,
 				A1B2C3D4E5F6080000000041 /* Database.swift in Sources */,
 				A1B2C3D4E5F6080000000043 /* LibraryStore.swift in Sources */,
 				A1B2C3D4E5F6080000000045 /* StableID.swift in Sources */,
@@ -240,6 +324,26 @@
 				A1B2C3D4E5F6080000000049 /* HTMLContent.swift in Sources */,
 				A1B2C3D4E5F608000000004B /* FeedParser.swift in Sources */,
 				A1B2C3D4E5F608000000004D /* FeedRefreshService.swift in Sources */,
+				A1B2C3D4E5F60800000000A1 /* FeedIconService.swift in Sources */,
+				A1B2C3D4E5F6080000000063 /* LibraryImport.swift in Sources */,
+				A1B2C3D4E5F6080000000081 /* VideoModels.swift in Sources */,
+				A1B2C3D4E5F6080000000083 /* VideoLinkParser.swift in Sources */,
+				A1B2C3D4E5F6080000000085 /* VideoStore.swift in Sources */,
+				A1B2C3D4E5F6080000000087 /* EmbeddedVideoPlayer.swift in Sources */,
+				A1B2C3D4E5F60800000000B1 /* VideoPlayerSession.swift in Sources */,
+				A1B2C3D4E5F6080000000089 /* VideoListView.swift in Sources */,
+				A1B2C3D4E5F6080000000091 /* VideoReaderView.swift in Sources */,
+				A1B2C3D4E5F60800000000E1 /* CaptionModels.swift in Sources */,
+				A1B2C3D4E5F60800000000E3 /* CaptionStore.swift in Sources */,
+				A1B2C3D4E5F60800000000E5 /* SubtitleParser.swift in Sources */,
+				A1B2C3D4E5F60800000000E7 /* CaptionTextNormalizer.swift in Sources */,
+				A1B2C3D4E5F60800000000E9 /* YouTubeCaptionFetcher.swift in Sources */,
+				A1B2C3D4E5F60800000000EB /* CaptionTranslator.swift in Sources */,
+				A1B2C3D4E5F60800000000ED /* ModelCredentialStore.swift in Sources */,
+				A1B2C3D4E5F60800000000EF /* CaptionSession.swift in Sources */,
+				A1B2C3D4E5F60800000000F1 /* CaptionPaneView.swift in Sources */,
+				A1B2C3D4E5F60800000000F5 /* YouTubeWebsiteLoginSession.swift in Sources */,
+				A1B2C3D4E5F60800000000F7 /* YouTubeAPIAuth.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -383,7 +487,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "阅读器";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.news";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026";
-				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -420,7 +523,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "阅读器";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.news";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026";
-				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

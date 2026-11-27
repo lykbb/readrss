@@ -1,11 +1,5 @@
-# 订阅导入来源
+# 订阅导入
 
-`netnewswire-icloud.opml` 是从本机 NetNewsWire 只读复制的 iCloud 账户订阅列表，复制时未修改原文件。
+Readrss 支持从 OPML 文件导入订阅源：在侧边栏打开「导入 OPML…」，或用菜单添加单个 RSS、Atom、JSON Feed 地址。
 
-原路径：
-
-`/Users/lyk/Library/Containers/com.ranchero.NetNewsWire-Evergreen/Data/Library/Application Support/NetNewsWire/Accounts/2_iCloud/Subscriptions.opml`
-
-「On My Mac」账户的订阅列表为空，因此未导入。
-
-应用运行时使用包内 `NetNewsWire.opml` 副本导入，不会读写 NetNewsWire 的数据库或设置。
+本目录如果出现本机订阅列表副本，只供开发者自己使用，不会进入公开版本库。

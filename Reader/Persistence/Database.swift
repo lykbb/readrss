@@ -73,8 +73,174 @@ final class Database: @unchecked Sendable {
         );
         CREATE INDEX IF NOT EXISTS articles_feed_published ON articles(feed_id, published_at DESC);
         CREATE INDEX IF NOT EXISTS articles_published ON articles(published_at DESC);
+        CREATE TABLE IF NOT EXISTS videos (
+            id TEXT PRIMARY KEY,
+            platform TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            canonical_url TEXT NOT NULL UNIQUE,
+            original_url TEXT NOT NULL,
+            title TEXT NOT NULL,
+            author TEXT,
+            duration_seconds REAL,
+            thumbnail_url TEXT,
+            source_label TEXT,
+            playback_position REAL NOT NULL DEFAULT 0,
+            last_played_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            UNIQUE(platform, video_id)
+        );
         """
         exec(sql)
+        exec("""
+        CREATE TABLE IF NOT EXISTS feed_icons (
+            feed_id TEXT PRIMARY KEY,
+            declared_url TEXT,
+            source_url TEXT,
+            file_name TEXT,
+            status TEXT,
+            error TEXT,
+            fetched_at REAL,
+            failed_at REAL
+        );
+        """)
+        migrateLibraryManagementColumns()
+        migrateCaptionTables()
+        migrateArticleBodyColumns()
+    }
+
+    private func migrateCaptionTables() {
+        exec("""
+        CREATE TABLE IF NOT EXISTS caption_tracks (
+            id TEXT PRIMARY KEY,
+            video_id TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            platform_video_id TEXT NOT NULL,
+            source TEXT NOT NULL,
+            language TEXT,
+            kind TEXT,
+            label TEXT,
+            text_hash TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        """)
+        exec("CREATE INDEX IF NOT EXISTS caption_tracks_video ON caption_tracks(video_id, updated_at DESC);")
+        exec("""
+        CREATE TABLE IF NOT EXISTS caption_cues (
+            id TEXT PRIMARY KEY,
+            track_id TEXT NOT NULL,
+            cue_index INTEGER NOT NULL,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            UNIQUE(track_id, cue_index)
+        );
+        """)
+        exec("CREATE INDEX IF NOT EXISTS caption_cues_track ON caption_cues(track_id, cue_index);")
+        exec("""
+        CREATE TABLE IF NOT EXISTS caption_translations (
+            id TEXT PRIMARY KEY,
+            track_id TEXT NOT NULL,
+            cue_id TEXT NOT NULL,
+            model TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            translated_text TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE(cue_id, model, source_hash)
+        );
+        """)
+    }
+
+    private func migrateArticleBodyColumns() {
+        if !tableHasColumn("article_contents", "content_html") {
+            exec("ALTER TABLE article_contents ADD COLUMN content_html TEXT")
+        }
+        if !tableHasColumn("article_contents", "content_status") {
+            exec("ALTER TABLE article_contents ADD COLUMN content_status TEXT")
+        }
+        if !tableHasColumn("article_contents", "content_source") {
+            exec("ALTER TABLE article_contents ADD COLUMN content_source TEXT")
+        }
+        if !tableHasColumn("articles", "tags") {
+            exec("ALTER TABLE articles ADD COLUMN tags TEXT")
+        }
+        backfillArticleBodyStatus()
+    }
+
+    private func backfillArticleBodyStatus() {
+        // 只填充空状态，避免覆盖之后按需取回的完整正文。
+        exec("""
+        UPDATE article_contents
+        SET content_status = CASE
+            WHEN IFNULL(plain_text, '') = '' THEN 'failed'
+            WHEN length(plain_text) BETWEEN 180 AND 260
+                 AND substr(plain_text, -1) NOT IN ('。','！','？','.','!','?','…') THEN 'summary'
+            WHEN plain_text LIKE '%…' OR plain_text LIKE '%...' THEN 'summary'
+            ELSE 'complete'
+        END,
+        content_source = IFNULL(content_source, 'rss')
+        WHERE content_status IS NULL OR content_status = ''
+        """)
+    }
+
+    /// 为订阅源排序、退订保留和子文件夹补列，不影响已有数据。
+    private func migrateLibraryManagementColumns() {
+
+        if !tableHasColumn("feeds", "sort_index") {
+            exec("ALTER TABLE feeds ADD COLUMN sort_index INTEGER NOT NULL DEFAULT 0")
+            backfillFeedSortIndexes()
+        } else if needsFeedSortBackfill() {
+            backfillFeedSortIndexes()
+        }
+        if !tableHasColumn("feeds", "unsubscribed") {
+            exec("ALTER TABLE feeds ADD COLUMN unsubscribed INTEGER NOT NULL DEFAULT 0")
+        }
+        if !tableHasColumn("folders", "parent_id") {
+            exec("ALTER TABLE folders ADD COLUMN parent_id TEXT")
+        }
+    }
+
+    private func tableHasColumn(_ table: String, _ column: String) -> Bool {
+        tableColumns(table).contains(column)
+    }
+
+    private func tableColumns(_ table: String) -> [String] {
+        (try? read { db in
+            let statement = try SQL.prepare(db, "PRAGMA table_info(\(table))")
+            defer { sqlite3_finalize(statement) }
+            var names: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                if let name = SQL.string(statement, 1) {
+                    names.append(name)
+                }
+            }
+            return names
+        }) ?? []
+    }
+
+    private func needsFeedSortBackfill() -> Bool {
+        (try? read { db in
+            let statement = try SQL.prepare(db, "SELECT COUNT(*), COALESCE(SUM(CASE WHEN sort_index = 0 THEN 1 ELSE 0 END), 0) FROM feeds")
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW else { return false }
+            let total = SQL.int(statement, 0)
+            let zeros = SQL.int(statement, 1)
+            return total > 1 && zeros == total
+        }) ?? false
+    }
+
+    private func backfillFeedSortIndexes() {
+        exec("""
+        UPDATE feeds SET sort_index = (
+            SELECT COUNT(*) FROM feeds AS other
+            WHERE ifnull(other.folder_id, '') = ifnull(feeds.folder_id, '')
+              AND (
+                other.title < feeds.title
+                OR (other.title = feeds.title AND other.id <= feeds.id)
+              )
+        );
+        """)
     }
 
     @discardableResult

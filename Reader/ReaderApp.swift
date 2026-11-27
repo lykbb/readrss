@@ -6,6 +6,10 @@ struct ReaderApp: App {
     @State private var appState = AppState()
     @AppStorage("appearance") private var appearanceRaw = AppearancePreference.system.rawValue
 
+    init() {
+        ReadingTypographyMigration.applyIfNeeded()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -13,11 +17,21 @@ struct ReaderApp: App {
                 .preferredColorScheme(resolvedScheme)
                 .onAppear {
                     applyLaunchAppearance()
+                    ReadingTypographyMigration.applyIfNeeded()
+                    ReadingSizeShortcuts.install()
+                    TypographyExercise.runIfNeeded()
                     NSApp.activate()
+                    VideoPlayerProbe.runIfRequested()
+                    FeedIconProbe.runIfRequested(appState: appState)
+                    LibraryManagementProbe.runIfRequested()
+                    CaptionExercise.runIfNeeded(appState: appState, session: CaptionSession.shared)
+                    VideoLayoutExercise.runIfNeeded(appState: appState)
+                    PlayerIntegrityExercise.runIfNeeded()
                     LaunchScreenshot.captureIfRequested(appState: appState, scheme: resolvedScheme)
                 }
         }
         .defaultSize(width: 1280, height: 800)
+        .windowResizability(.contentMinSize)
         .commands {
             ReaderCommands(appState: appState)
         }
@@ -40,6 +54,7 @@ struct ReaderApp: App {
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
     }
+
 }
 
 struct ReaderCommands: Commands {
@@ -47,10 +62,34 @@ struct ReaderCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("添加订阅源…") {}
-                .disabled(true)
-            Button("导入文章链接…") {}
-                .disabled(true)
+            Button("添加订阅源…") {
+                appState.presentAddSubscription()
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            Button("导入文章链接…") {
+                appState.presentImportArticle()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("导入链接…") {
+                appState.presentImportLink()
+            }
+            .keyboardShortcut("v", modifiers: [.command, .shift])
+            Divider()
+            Button("新建文件夹…") {
+                appState.presentNewFolder(parent: appState.selectedFolder)
+            }
+            Button("编辑订阅源…") {
+                if let feed = appState.selectedFeed {
+                    appState.presentEditFeed(feed)
+                }
+            }
+            .disabled(appState.selectedFeed == nil)
+            Button("取消订阅…") {
+                if let feed = appState.selectedFeed {
+                    appState.presentUnsubscribe(feed)
+                }
+            }
+            .disabled(appState.selectedFeed == nil)
         }
 
         CommandMenu("阅读") {
@@ -58,6 +97,11 @@ struct ReaderCommands: Commands {
                 appState.refresh()
             }
             .keyboardShortcut("r", modifiers: .command)
+
+            Button("展开或折叠侧边栏") {
+                appState.toggleSidebar()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
 
             Divider()
 
@@ -84,6 +128,14 @@ struct ReaderCommands: Commands {
             Button("将此列表标为已读") {
                 appState.markAllVisibleRead()
             }
+
+            Divider()
+
+            Button("打开原文") {
+                appState.openOriginal()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+            .disabled(!appState.canOpenOriginal)
         }
 
         CommandGroup(after: .sidebar) {
@@ -93,6 +145,21 @@ struct ReaderCommands: Commands {
                 }
                 .keyboardShortcut(list.shortcutKey, modifiers: .command)
             }
+        }
+
+        CommandGroup(after: .toolbar) {
+            Button("增大正文字号") {
+                ReadingPreferences.increaseBodySize()
+            }
+            .keyboardShortcut("=", modifiers: .command)
+            Button("减小正文字号") {
+                ReadingPreferences.decreaseBodySize()
+            }
+            .keyboardShortcut("-", modifiers: .command)
+            Button("恢复默认字号") {
+                ReadingPreferences.resetBodySize()
+            }
+            .keyboardShortcut("0", modifiers: .command)
         }
     }
 }
@@ -377,7 +444,7 @@ private struct SnapshotSidebar: View {
 
 private struct SnapshotArticleList: View {
     @Environment(AppState.self) private var appState
-    @AppStorage("showExcerpt") private var showExcerpt = true
+    @AppStorage(ArticleListDisplayMode.defaultsKey) private var displayModeRaw = ArticleListDisplayMode.compact.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -397,7 +464,8 @@ private struct SnapshotArticleList: View {
                                 article: article,
                                 feed: appState.feed(for: article.feedID),
                                 isSelected: article.id == appState.selectedArticleID,
-                                showExcerpt: showExcerpt
+                                showExcerpt: (ArticleListDisplayMode(rawValue: displayModeRaw) ?? .compact).showsExcerpt,
+                                showsSeparator: true
                             )
                             .padding(.horizontal, 8)
                             .padding(.vertical, ReaderTheme.listRowVerticalPadding)
@@ -417,45 +485,46 @@ private struct SnapshotArticleList: View {
 
 private struct SnapshotReader: View {
     @Environment(AppState.self) private var appState
-    @AppStorage("readingFont") private var readingFontRaw = ReadingFontStyle.serif.rawValue
-    @AppStorage("readingSize") private var readingSizeRaw = ReadingSize.medium.rawValue
+    @AppStorage("readingTheme") private var readingThemeRaw = ReadingTheme.sans.rawValue
+    @AppStorage("readingCJKFont") private var readingCJKFontRaw = ReadingCJKFont.pingfang.rawValue
+    @AppStorage("readingBodyPointSize") private var readingBodySize = Double(ReadingTokens.defaultBodySize)
+    @AppStorage("readingBodyLineHeight") private var readingLineHeight = Double(ReadingTokens.defaultLineHeight)
+    @AppStorage("readingParagraphSpacing") private var readingParagraphSpacing = Double(ReadingTokens.defaultParagraphSpacing)
+    @AppStorage("readingMaxWidth") private var readingMaxWidth = Double(ReadingTokens.defaultMaxWidth)
 
-    private var fontStyle: ReadingFontStyle {
-        ReadingFontStyle(rawValue: readingFontRaw) ?? .serif
-    }
-
-    private var size: ReadingSize {
-        ReadingSize(rawValue: readingSizeRaw) ?? .medium
+    private var typography: ReadingTypography {
+        ReadingTypography.current(
+            themeRaw: readingThemeRaw,
+            cjkRaw: readingCJKFontRaw,
+            bodySize: readingBodySize,
+            lineHeight: readingLineHeight,
+            paragraphSpacing: readingParagraphSpacing,
+            maxWidth: readingMaxWidth
+        )
     }
 
     var body: some View {
         if let article = appState.selectedArticle {
             let feed = appState.feed(for: article.feedID)
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Spacer(minLength: 0)
-                    ReadingModeControl()
-                }
-                .padding(.bottom, 20)
-
                 Text(article.title)
-                    .font(.system(size: size.titlePointSize, weight: .semibold, design: fontStyle.design))
+                    .font(typography.titleFont)
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(metaLine(article, feed: feed))
-                    .font(.system(size: 13))
+                    .font(typography.metaFont)
                     .foregroundStyle(.secondary)
                     .padding(.top, 8)
                     .padding(.bottom, 16)
 
-                VStack(alignment: .leading, spacing: size.paragraphSpacing) {
+                VStack(alignment: .leading, spacing: typography.paragraphSpacing) {
                     ForEach(Array(article.blocks.prefix(8))) { block in
                         blockView(block)
                     }
                 }
             }
-            .frame(maxWidth: ReaderTheme.readerMaxWidth, alignment: .leading)
+            .frame(maxWidth: typography.maxWidth, alignment: .leading)
             .padding(.horizontal, 40)
             .padding(.top, 24)
             .padding(.bottom, 24)
@@ -481,44 +550,107 @@ private struct SnapshotReader: View {
         case .cover(let cover):
             MockCoverView(cover: cover)
                 .padding(.bottom, 6)
-        case .heading(let text):
-            Text(text)
-                .font(.system(size: size.headingPointSize, weight: .semibold, design: fontStyle.design))
+        case .heading(let rich):
+            Text(rich.text)
+                .font(typography.headingFont)
                 .padding(.top, 8)
                 .fixedSize(horizontal: false, vertical: true)
-        case .paragraph(let text):
-            Text(text)
-                .font(.system(size: size.bodyPointSize, design: fontStyle.design))
-                .lineSpacing(size.lineSpacing)
+        case .paragraph(let rich):
+            Text(rich.text)
+                .font(typography.bodyFont)
+                .lineSpacing(typography.swiftUIBodyLineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
-        case .quote(let text):
+        case .quote(let rich):
             HStack(alignment: .top, spacing: 12) {
                 RoundedRectangle(cornerRadius: 1)
-                    .fill(Color.secondary.opacity(0.6))
+                    .fill(Color.accentColor.opacity(0.8))
                     .frame(width: 2)
-                Text(text)
-                    .font(.system(size: size.bodyPointSize, design: fontStyle.design))
+                Text(rich.text)
+                    .font(typography.bodyFont)
                     .foregroundStyle(.secondary)
-                    .lineSpacing(size.lineSpacing)
+                    .lineSpacing(typography.swiftUIBodyLineSpacing)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, 4)
+        case .callout(let _, let rich):
+            Text(rich.text)
+                .font(typography.bodyFont)
+                .lineSpacing(typography.swiftUIBodyLineSpacing)
+                .padding(8)
+                .background(Color.accentColor.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .fixedSize(horizontal: false, vertical: true)
         case .bullets(let items):
-            VStack(alignment: .leading, spacing: size.paragraphSpacing - 4) {
+            VStack(alignment: .leading, spacing: max(4, typography.paragraphSpacing - 4)) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .top, spacing: 8) {
                         Text("•")
-                            .font(.system(size: size.bodyPointSize, design: fontStyle.design))
-                        Text(item)
-                            .font(.system(size: size.bodyPointSize, design: fontStyle.design))
-                            .lineSpacing(size.lineSpacing)
+                            .font(typography.bodyFont)
+                        Text(item.text)
+                            .font(typography.bodyFont)
+                            .lineSpacing(typography.swiftUIBodyLineSpacing)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         case .image(_, let caption):
             SnapshotImageBlock(caption: caption)
+        case .code(let code):
+            Text(code.text)
+                .font(.body.monospaced())
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: true)
+        case .table(let table):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+                    Text(row.joined(separator: "  "))
+                        .font(typography.bodyFont)
+                        .fixedSize(horizontal: true, vertical: true)
+                }
+            }
         }
     }
 }
 
+
+
+enum ReadingSizeShortcuts {
+    nonisolated(unsafe) private static var monitor: Any?
+
+    @MainActor
+    static func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags.contains(.command), !flags.contains(.option), !flags.contains(.control) else {
+                return event
+            }
+            let chars = event.charactersIgnoringModifiers ?? ""
+            // Command + Plus / keypad plus；Command + = 由「显示」菜单的系统快捷键处理。
+            if chars == "+" || event.keyCode == 69 {
+                DispatchQueue.main.async {
+                    ReadingPreferences.increaseBodySize()
+                }
+                return nil
+            }
+            return event
+        }
+    }
+}
+
+enum TypographyExercise {
+    @MainActor
+    static func runIfNeeded() {
+        guard CommandLine.arguments.contains("--exercise-typography") else { return }
+        var failures = ReadingTypography.selfCheck()
+        failures.append(contentsOf: HTMLContent.selfCheck())
+        if failures.isEmpty {
+            FileHandle.standardError.write(Data("TypographyExercise ok body=15 title=25 lineHeight=1.5 spacing=12 width=760\n".utf8))
+        } else {
+            FileHandle.standardError.write(Data("TypographyExercise failed: \(failures.joined(separator: "; "))\n".utf8))
+        }
+        if CommandLine.arguments.contains("--quit-after-typography") {
+            NSApp.terminate(nil)
+        }
+    }
+}

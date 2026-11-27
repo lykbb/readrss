@@ -1,49 +1,146 @@
 import AppKit
 import SwiftUI
 
+/// 文章列表显示模式。两种模式复用同一行组件，只控制摘要区域是否显示。
+enum ArticleListDisplayMode: String, CaseIterable, Identifiable, Sendable {
+    case compact
+    case excerpt
+
+    static let defaultsKey = "articleListDisplayMode"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .compact: "简洁"
+        case .excerpt: "摘要"
+        }
+    }
+
+    var showsExcerpt: Bool { self == .excerpt }
+}
+
 struct ArticleListView: View {
     @Environment(AppState.self) private var appState
-    @AppStorage("showExcerpt") private var showExcerpt = true
+    @AppStorage(ArticleListDisplayMode.defaultsKey) private var displayModeRaw = ArticleListDisplayMode.compact.rawValue
+
+    private var displayMode: ArticleListDisplayMode {
+        ArticleListDisplayMode(rawValue: displayModeRaw) ?? .compact
+    }
 
     var body: some View {
         @Bindable var appState = appState
-        Group {
-            if case .smart(.notes) = appState.selection {
-                EmptyPane(message: "笔记功能将在后续版本提供")
-            } else if appState.visibleArticles.isEmpty {
-                EmptyPane(message: appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "这个列表里还没有文章"
-                    : "未找到相关文章")
-            } else {
-                List(appState.visibleArticles, selection: $appState.selectedArticleID) { article in
-                    ArticleRow(
-                        article: article,
-                        feed: appState.feed(for: article.feedID),
-                        isSelected: article.id == appState.selectedArticleID,
-                        showExcerpt: showExcerpt
-                    )
-                    .tag(article.id)
-                    .listRowInsets(EdgeInsets(top: ReaderTheme.listRowVerticalPadding, leading: 8, bottom: ReaderTheme.listRowVerticalPadding, trailing: 10))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(rowBackground(isSelected: article.id == appState.selectedArticleID))
-                    .contextMenu {
-                        articleMenu(article)
+        VStack(spacing: 0) {
+            listHeader
+            Divider()
+            Group {
+                if case .smart(.notes) = appState.selection {
+                    EmptyPane(message: "笔记功能将在后续版本提供")
+                } else if appState.visibleArticles.isEmpty {
+                    EmptyPane(message: appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "这个列表里还没有文章"
+                        : "未找到相关文章")
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(appState.visibleArticles) { article in
+                                    ArticleRow(
+                                        article: article,
+                                        feed: appState.feed(for: article.feedID),
+                                        isSelected: article.id == appState.selectedArticleID,
+                                        showExcerpt: displayMode.showsExcerpt,
+                                        showsSeparator: showsSeparator(after: article)
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.selectedArticleID = article.id
+                                        appState.noteSelectionChanged()
+                                    }
+                                    .contextMenu {
+                                        articleMenu(article)
+                                    }
+                                    .id(article.id)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                        }
+                        .focusable()
+                        .focusEffectDisabled()
+                        .onMoveCommand { direction in
+                            moveSelection(direction)
+                            if let id = appState.selectedArticleID {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
                     }
                 }
-                .listStyle(.plain)
-                .alternatingRowBackgrounds(.disabled)
             }
         }
-        .navigationTitle(appState.currentTitle)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder
-    private func rowBackground(isSelected: Bool) -> some View {
-        if isSelected {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color.accentColor)
-        } else {
-            Color.clear
+    private var listHeader: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(appState.currentTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                let total = appState.visibleArticles.count
+                let unread = appState.visibleArticles.reduce(0) { $0 + ($1.isUnread ? 1 : 0) }
+                if total > 0 {
+                    Text(unread > 0 ? "\(unread) 篇未读" : "\(total) 篇")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Picker("显示模式", selection: $displayModeRaw) {
+                ForEach(ArticleListDisplayMode.allCases) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(minWidth: 108, maxWidth: 120)
+            .help("显示模式")
+            .accessibilityLabel("显示模式")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func showsSeparator(after article: Article) -> Bool {
+        let articles = appState.visibleArticles
+        guard let index = articles.firstIndex(where: { $0.id == article.id }),
+              index < articles.count - 1 else { return false }
+        if article.id == appState.selectedArticleID { return false }
+        if articles[index + 1].id == appState.selectedArticleID { return false }
+        return true
+    }
+
+    private func moveSelection(_ direction: MoveCommandDirection) {
+        let articles = appState.visibleArticles
+        guard !articles.isEmpty else { return }
+        let current = appState.selectedArticleID.flatMap { id in articles.firstIndex(where: { $0.id == id }) }
+        let next: Int?
+        switch direction {
+        case .up:
+            next = current.map { max(0, $0 - 1) } ?? 0
+        case .down:
+            next = current.map { min(articles.count - 1, $0 + 1) } ?? 0
+        default:
+            next = nil
+        }
+        if let next {
+            appState.selectedArticleID = articles[next].id
+            appState.noteSelectionChanged()
         }
     }
 
@@ -77,6 +174,7 @@ struct ArticleRow: View {
     let feed: Feed?
     let isSelected: Bool
     var showExcerpt: Bool
+    var showsSeparator: Bool = true
 
     @Environment(\.controlActiveState) private var controlActiveState
 
@@ -87,41 +185,76 @@ struct ArticleRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             UnreadDot(isUnread: article.isUnread, inverted: inverted)
-                .padding(.top, 6)
+                .padding(.top, unreadDotTopPadding)
+                .frame(width: ReaderTheme.unreadDot, alignment: .top)
+                .fixedSize()
 
-            if let feed {
-                SourceBadge(feed: feed)
-                    .padding(.top, 2)
-            }
+            VStack(alignment: .leading, spacing: ReaderTheme.listRowMetaSpacing) {
+                HStack(alignment: .top, spacing: 8) {
+                    if let feed {
+                        SourceBadge(feed: feed)
+                    }
+                    VStack(alignment: .leading, spacing: ReaderTheme.listRowInnerSpacing) {
+                        Text(article.title)
+                            .font(.system(size: ReaderTheme.listTitleSize, weight: article.isUnread ? .semibold : .regular))
+                            .foregroundStyle(inverted ? Color.white : Color.primary)
+                            .lineLimit(ReaderTheme.listRowTitleLines)
+                            .truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(article.title)
-                    .font(.system(size: 13.5, weight: article.isUnread ? .semibold : .regular))
-                    .foregroundStyle(inverted ? Color.white : Color.primary)
-                    .lineLimit(2)
+                        if showExcerpt && !article.listExcerpt.isEmpty {
+                            Text(article.listExcerpt)
+                                .font(.system(size: ReaderTheme.listExcerptSize))
+                                .foregroundStyle(inverted ? Color.white.opacity(0.8) : Color.secondary)
+                                .lineLimit(ReaderTheme.listRowExcerptLines)
+                                .truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }
+                }
 
-                Text(metaLine)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(inverted ? Color.white.opacity(0.86) : Color.secondary)
-                    .lineLimit(1)
-
-                if showExcerpt, !article.excerpt.isEmpty {
-                    Text(article.excerpt)
-                        .font(.system(size: 12))
-                        .foregroundStyle(inverted ? Color.white.opacity(0.8) : Color.secondary)
-                        .lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(feed?.title ?? "")
+                        .font(.system(size: ReaderTheme.listMetaSize))
+                        .foregroundStyle(inverted ? Color.white.opacity(0.86) : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(DisplayDate.list(article.publishedAt))
+                        .font(.system(size: ReaderTheme.listMetaSize))
+                        .foregroundStyle(inverted ? Color.white.opacity(0.86) : Color.secondary)
+                        .lineLimit(1)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .padding(.vertical, 1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, ReaderTheme.listRowVerticalPadding)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background {
+            RoundedRectangle(cornerRadius: ReaderTheme.listRowCorner, style: .continuous)
+                .fill(isSelected ? Color.accentColor : Color.clear)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: ReaderTheme.listRowCorner, style: .continuous))
+        .overlay(alignment: .bottom) {
+            if showsSeparator {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+                    .padding(.leading, 8 + ReaderTheme.unreadDot + 8)
+                    .padding(.trailing, 8)
+            }
+        }
+        .animation(.easeInOut(duration: 0.14), value: isSelected)
+        .animation(.easeInOut(duration: 0.14), value: article.isUnread)
     }
 
-    private var metaLine: String {
-        let source = feed?.title ?? ""
-        let time = DisplayDate.list(article.publishedAt)
-        if source.isEmpty { return time }
-        return "\(source)  ·  \(time)"
+    /// 未读点与标题首行/来源 Logo 光学对齐，各行位置一致。
+    private var unreadDotTopPadding: CGFloat {
+        max(0, (ReaderTheme.sourceBadge - ReaderTheme.unreadDot) / 2)
     }
 }
+

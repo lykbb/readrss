@@ -5,37 +5,45 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var appState = appState
-        NavigationSplitView(columnVisibility: $appState.columnVisibility) {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: ReaderTheme.sidebarMin, ideal: ReaderTheme.sidebarIdeal, max: ReaderTheme.sidebarMax)
-        } detail: {
-            NavigationSplitView {
-                ArticleListView()
-                    .navigationSplitViewColumnWidth(min: ReaderTheme.listMin, ideal: ReaderTheme.listIdeal, max: ReaderTheme.listMax)
-            } detail: {
-                ArticleReaderView()
-                    .navigationSplitViewColumnWidth(min: ReaderTheme.readerMin, ideal: 720)
+        ReaderSplitView()
+            .background(WindowTitleSync(title: appState.currentTitle))
+            .searchable(text: $appState.searchText, placement: .toolbar, prompt: appState.selection == .smart(.videos) ? "搜索视频" : "搜索文章")
+            .toolbar {
+                toolbarContent
             }
-        }
-        .searchable(text: $appState.searchText, placement: .toolbar, prompt: "搜索文章")
-        .toolbar {
-            toolbarContent
-        }
-        .onAppear {
-            appState.columnVisibility = .all
-            appState.startLibrary()
-        }
-        .onChange(of: appState.searchText) {
-            appState.revealSelectedArticle()
-        }
-        .onChange(of: appState.selectedArticleID) {
-            appState.noteSelectionChanged()
-        }
-        .frame(minWidth: 900, minHeight: 560)
+            .onAppear {
+                appState.startLibrary()
+            }
+            .onChange(of: appState.searchText) {
+                appState.searchTextDidChange()
+            }
+            .onChange(of: appState.selectedArticleID) {
+                appState.noteSelectionChanged()
+            }
+            .frame(minWidth: 900, minHeight: 560)
     }
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button {
+                appState.toggleSidebar()
+            } label: {
+                Label("折叠侧边栏", systemImage: "sidebar.left")
+            }
+            .help("展开或折叠为迷你侧边栏")
+        }
+
+        ToolbarItem(placement: .navigation) {
+            Button {
+                appState.presentImportLink()
+            } label: {
+                Label("导入链接", systemImage: "plus")
+            }
+            .keyboardShortcut("v", modifiers: [.command, .shift])
+            .help("导入文章或视频链接")
+        }
+
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 appState.refresh()
@@ -82,6 +90,8 @@ struct ContentView: View {
             }
             .help(appState.selectedArticle?.isLater == true ? "从稍后阅读移除" : "加入稍后阅读")
             .disabled(appState.selectedArticle == nil)
+
+            ReadingAppearanceButton()
         }
 
         if let hint = appState.refreshHint {
@@ -89,6 +99,7 @@ struct ContentView: View {
                 Text(hint)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
     }

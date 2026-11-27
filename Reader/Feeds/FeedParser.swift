@@ -8,11 +8,14 @@ struct ParsedItem: Sendable {
     var publishedAt: Date?
     var excerpt: String
     var contentHTML: String
+    var usedFullContentField: Bool = false
+    var tags: [String] = []
 }
 
 struct ParsedFeed: Sendable {
     var title: String?
     var siteURL: String?
+    var iconURL: String? = nil
     var items: [ParsedItem]
 }
 
@@ -60,6 +63,13 @@ enum FeedParser {
             if title.isEmpty && url.isEmpty { return nil }
             let html = firstNonEmpty(stringValue(item["content_html"]), stringValue(item["content_text"]))
             let summary = stringValue(item["summary"])
+            let usedFull = !stringValue(item["content_html"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            var tags: [String] = []
+            if let rawTags = item["tags"] as? [String] {
+                tags = rawTags
+            } else if let rawTags = item["tags"] as? [[String: Any]] {
+                tags = rawTags.compactMap { $0["name"] as? String ?? $0["title"] as? String }
+            }
             let author: String
             if let authors = item["authors"] as? [[String: Any]], let name = authors.first?["name"] as? String {
                 author = name
@@ -75,10 +85,18 @@ enum FeedParser {
                 author: author,
                 publishedAt: FeedDate.parse(firstNonEmpty(stringValue(item["date_published"]), stringValue(item["date_modified"]))),
                 excerpt: summary.isEmpty ? HTMLContent.excerpt(from: html) : HTMLContent.excerpt(from: summary),
-                contentHTML: html.isEmpty ? summary : html
+                contentHTML: html.isEmpty ? summary : html,
+                usedFullContentField: usedFull && !html.isEmpty,
+                tags: tags
             )
         }
-        return ParsedFeed(title: stringValue(root["title"]), siteURL: stringValue(root["home_page_url"]), items: parsed)
+        let icon = firstNonEmpty(stringValue(root["icon"]), stringValue(root["favicon"]))
+        return ParsedFeed(
+            title: stringValue(root["title"]),
+            siteURL: stringValue(root["home_page_url"]),
+            iconURL: icon.isEmpty ? nil : icon,
+            items: parsed
+        )
     }
 
     private static func parseXML(_ data: Data) throws -> ParsedFeed {
@@ -93,7 +111,7 @@ enum FeedParser {
         guard !delegate.items.isEmpty || delegate.channelTitle != nil else {
             throw FeedError.notAFeed
         }
-        return ParsedFeed(title: delegate.channelTitle, siteURL: delegate.channelLink, items: delegate.items)
+        return ParsedFeed(title: delegate.channelTitle, siteURL: delegate.channelLink, iconURL: delegate.channelIcon, items: delegate.items)
     }
 
     private static func stringValue(_ value: Any?) -> String {
@@ -140,6 +158,7 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
     var items: [ParsedItem] = []
     var channelTitle: String?
     var channelLink: String?
+    var channelIcon: String?
 
     private var path: [String] = []
     private var text = ""
@@ -150,6 +169,7 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
     private var currentDate = ""
     private var currentSummary = ""
     private var currentContent = ""
+    private var currentTags: [String] = []
     private var currentLinkHref = ""
     private var currentLinkRel = ""
     private var insideItem = false
@@ -161,7 +181,15 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
         if name == "item" || name == "entry" {
             insideItem = true
             currentTitle = ""; currentLink = ""; currentGUID = ""; currentAuthor = ""
-            currentDate = ""; currentSummary = ""; currentContent = ""
+            currentDate = ""; currentSummary = ""; currentContent = ""; currentTags = []
+        }
+        if !insideItem {
+            let href = attributes["href"] ?? attributes["url"]
+            if channelIcon == nil, let href, !href.isEmpty {
+                if name == "icon" || name == "logo" || name == "image" {
+                    channelIcon = href
+                }
+            }
         }
         if name == "link" {
             currentLinkHref = attributes["href"] ?? attributes["url"] ?? ""
@@ -215,6 +243,10 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
                 if currentSummary.isEmpty { currentSummary = value }
             case "encoded", "content", "content:encoded":
                 currentContent = value
+            case "category", "tag":
+                if !value.isEmpty, !currentTags.contains(value) {
+                    currentTags.append(value)
+                }
             default:
                 break
             }
@@ -225,9 +257,16 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
             if name == "link", channelLink == nil, !value.isEmpty {
                 channelLink = value
             }
+            if channelIcon == nil, !value.isEmpty {
+                let pathString = path.joined(separator: "/")
+                if name == "icon" || name == "logo" || (name == "url" && pathString.contains("image")) {
+                    channelIcon = HTMLContent.decodeEntities(value)
+                }
+            }
         }
         if name == "item" || name == "entry" {
-            let html = currentContent.isEmpty ? currentSummary : currentContent
+            let usedFull = !currentContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let html = usedFull ? currentContent : currentSummary
             let title = currentTitle.isEmpty ? currentLink : currentTitle
             if !title.isEmpty || !currentLink.isEmpty {
                 let key = firstNonEmpty(currentGUID, currentLink, title)
@@ -239,7 +278,9 @@ private final class XMLDelegate: NSObject, XMLParserDelegate {
                         author: currentAuthor,
                         publishedAt: FeedDate.parse(currentDate),
                         excerpt: currentSummary.isEmpty ? HTMLContent.excerpt(from: html) : HTMLContent.excerpt(from: currentSummary),
-                        contentHTML: html
+                        contentHTML: html,
+                        usedFullContentField: usedFull,
+                        tags: currentTags
                     )
                 )
             }
