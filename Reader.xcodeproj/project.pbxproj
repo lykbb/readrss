@@ -29,6 +29,7 @@
 		A1B2C3D4E5F6080000000049 /* HTMLContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000048 /* HTMLContent.swift */; };
 		A1B2C3D4E5F608000000004B /* FeedParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004A /* FeedParser.swift */; };
 		A1B2C3D4E5F608000000004D /* FeedRefreshService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */; };
+		A1B2C3D4E5F60800000000FA /* FeedRefreshScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000FB /* FeedRefreshScheduler.swift */; };
 		A1B2C3D4E5F60800000000A1 /* FeedIconService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60800000000A0 /* FeedIconService.swift */; };
 		A1B2C3D4E5F6080000000063 /* LibraryImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000062 /* LibraryImport.swift */; };
 		A1B2C3D4E5F6080000000081 /* VideoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6080000000080 /* VideoModels.swift */; };
@@ -77,6 +78,7 @@
 		A1B2C3D4E5F6080000000048 /* HTMLContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLContent.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F608000000004A /* FeedParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedParser.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedRefreshService.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60800000000FB /* FeedRefreshScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedRefreshScheduler.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60800000000A0 /* FeedIconService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedIconService.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000062 /* LibraryImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryImport.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6080000000050 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -192,6 +194,7 @@
 				A1B2C3D4E5F6080000000048 /* HTMLContent.swift */,
 				A1B2C3D4E5F608000000004A /* FeedParser.swift */,
 				A1B2C3D4E5F608000000004C /* FeedRefreshService.swift */,
+				A1B2C3D4E5F60800000000FB /* FeedRefreshScheduler.swift */,
 				A1B2C3D4E5F60800000000A0 /* FeedIconService.swift */,
 				A1B2C3D4E5F6080000000062 /* LibraryImport.swift */,
 			);
@@ -327,6 +330,7 @@
 				A1B2C3D4E5F6080000000049 /* HTMLContent.swift in Sources */,
 				A1B2C3D4E5F608000000004B /* FeedParser.swift in Sources */,
 				A1B2C3D4E5F608000000004D /* FeedRefreshService.swift in Sources */,
+				A1B2C3D4E5F60800000000FA /* FeedRefreshScheduler.swift in Sources */,
 				A1B2C3D4E5F60800000000A1 /* FeedIconService.swift in Sources */,
 				A1B2C3D4E5F6080000000063 /* LibraryImport.swift in Sources */,
 				A1B2C3D4E5F6080000000081 /* VideoModels.swift in Sources */,

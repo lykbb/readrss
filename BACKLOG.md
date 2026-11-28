@@ -217,6 +217,66 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 
 实测（正式库，Debug 练习；未申请屏幕录制，未对活窗口做长时间点选）：本机缓存目录约 65MB / 290 个文件。抽测 PNG / AVIF / WordPress WebP 代理均可解码（AVIF 1716×1382，约 2.7 秒冷取；另两张命中缓存）。Imgur 在探测时返回 HTTP 429，这类失败现在应显示重试而不是一直灰着。未跑 Instruments，没有编造卡顿帧率。
 
+#### 正文图片比例、清晰度与点击放大（2026-11-27，太平洋时间约 7:30 AM PST）
+
+用户反馈正文图片被压扁、过小、看不清，并以 Ben's Bites 的「How I got seduced」（2026-11-10）为目标节奏：保持原始比例、居中、文字清晰，说明用次级样式。本轮沿用现有 `NSTextView` 附件与 `ImageSession`，不引入新的图片库，也不做全库预下载。
+
+根因（有资料库证据，不是单篇补丁）：
+
+- `RemoteImageAttachmentCell` 在加载前把占位写成接近 `280×80` 的固定块。加载完成后 `onUpdate` 只调用 `invalidateIntrinsicContentSize()`，布局管理器仍按旧字形框排版，`draw(in:)` 把真实图片拉伸进占位框，于是失真、偏小。
+- Substack 等源的 `srcset` 按逗号硬拆。地址里本来就有 `w_1456,c_limit`，拆完后最高档描述符落到 `fl_progressive:steep/https%3A…` 这种非绝对地址，分数还高于真正的 `src`。`resolveURL` 在没有 base 时返回空，图片块直接丢失。正式库里 Ben's Bites 多篇文章 HTML 有图（该篇 15 张），`body_json` 却是 0 个图片块。打开时 `loadBody` 只在 `body_json` 完全为空时才重新解析，所以这些图不会自己回来。
+- 附件在行内靠左，没有单独的图片段距；点击图片只会在失败时重试，不能放大。
+
+改法：
+
+- 加载完成后按图片像素尺寸适配正文容器宽度：只缩小、不放大，保持宽高比，居中绘制；并 `invalidateLayout` / `ensureLayout`，不再沿用占位比例。去掉统一的固定显示高度。
+- `srcset` 按候选项解析，不把 URL 内部逗号当分隔；`data-attrs` 里的原始 `src` / `srcNoWatermark` 优先，并解开 `/image/fetch/` 包装，避免只用缩略图。
+- 打开文章时，若 HTML 含 `<img>` 而已存块没有图片，则在资料库队列外重新解析并写回 `body_json`。解析 `<figcaption>` 作为说明；说明用居中次级样式。图片上下留白 12–16 点（跟随用户段距，夹在该区间）。点击图片在当前阅读栏内放大查看，不另开窗口。
+- 正文容器仍默认最宽 760 点、栏内居中，文字左对齐；简介改为斜体，沿用现有 typography token 与顶部来源品牌区。用户字号、行距、栏宽设置不变。
+
+长期回归样本（真实库，已加入既有样本表）：Ben's Bites《How I got seduced》（图表、多张 GIF/PNG，横图与接近方形的长图）。打开该篇应出现图片而不是纯文字，图表保持比例、居中、可点击放大。其他含图样本仍以正文提取一节的表格为准（横图、竖图、长图、论坛配图、懒加载图等）。
+
+改动文件：`Reader/Feeds/HTMLContent.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/Views/ArticleReaderView.swift`、`Reader/Theme.swift`、`Reader/Views/ArticleListView.swift`、`BACKLOG.md`。未推送，未改 v0.1.0，未提交。RSS 自动刷新的未提交改动仍保留。
+
+请在当前 Debug 窗口打开《How I got seduced》以及提取表中带图的篇目，确认比例、居中、清晰度、说明样式和点击放大；阅读时列表不应被这次改动打断。
+
+#### 正文图片偶发覆盖上文（2026-11-27，太平洋时间约 9:00 AM PST）
+
+用户截图：A阿里技术《一个 7B 模型服务冷启动要 2 分半，我们把它压进了 12 秒》中，图与上一段（约「这件事没有简单到“删几个 import”的地步就可以结束。」）重叠，部分文字被挡住。问题偶发，不只出现在这一篇。
+
+根因（接上一小节的附件排版，不是再叠占位空白）：
+
+- `SelectableArticleBody` 用默认 `NSTextView()` 创建 `FittingTextView`。近期系统默认走 TextKit 2 的增量、按视口排版，而附件仍是 TextKit 1 的 `NSTextAttachmentCell`。上一轮在加载完成后调用的 `invalidateLayout` / `ensureLayout` 作用在兼容布局管理器上，并不总是重建 TextKit 2 的行片段，所以有时排版能跟上图片高度，有时行高仍按 120 点占位，图片按新高度绘制。
+- `cellFrame(for:proposedLineFragment:…)` 的返回值应按文本容器坐标计算，原先用 `y = 0`。一旦布局管理器按容器坐标解释这个矩形，附件会被放到容器顶部或贴着旧基线向上增高，从而盖住上一段。更关键的是，行高常先问 `cellSize()`；该方法拿不到当前栏宽，只能返回 120 点占位或按过窄宽度算出的高度，而 `cellFrame` 随后按真实栏宽画出更高的图，行框来不及变高，图片就会盖住前后段落。占位在加载提示时还会从 120 压到 72 点，进一步放大这次尺寸变化。
+
+改法：`FittingTextView` 改为 `init(frame:textContainer:)` 明确使用 TextKit 1，关闭非连续布局，并 `clipsToBounds`。图片加载完成后通过 `textStorage.edited(.editedAttributes)` 以及 `invalidateGlyphs` / `invalidateLayout` / `ensureLayout` 重建字形和行框，再更新 `intrinsicContentSize`，不整页重渲、不加固定空白、不延迟绘制。`cellSize()` 与 `cellFrame` 共用按当前行宽算出的尺寸；`cellFrame` 改为以 `lineFrag.origin` 为原点的容器坐标。图片始终参与正文流，按原始宽高比适配栏宽，上下间距仍是 12–16 点。加载提示不再把占位高度从 120 压到 72，以减少跳动。未改列表行样式、工具栏未读数、右侧来源品牌区和 typography token。
+
+改动文件：`Reader/Views/ArticleReaderView.swift`、`BACKLOG.md`。未提交，未推送，未改 v0.1.0。
+
+请在运行中的窗口打开该篇以及《How I got seduced》，分别看冷缓存和已缓存、快速滚动、切换文章、调整字号和拖动分栏时，图片是否还会盖住前后段落。
+
+#### 正文图片裁切、摘要泄漏与统一渲染规范（2026-11-27，太平洋时间约 8:00 PM PST）
+
+用户反馈同一条图片渲染链路上反复出现四类问题：加载失败、比例失真、覆盖正文，以及新出现的局部裁切。将裁切与摘要/文件名/替代文本泄漏并入本项，不另开任务。样本：烧饼论坛《不是哥们 ChatGPT Team 试用怎么 U 卡也能过》（资料库 id `2D69C8F2-5564-5066-A34A-FFFCED55DEEA`，约 2026-11-27 19:26），正文上方出现灰色重复简介（夹着 alt「image」），配图只露出一条深色横条和「目瞪口呆」图说，同一句正文在图下再出现一次。
+
+根因（有资料库、缓存文件和排版代码证据，不是单篇补丁）：
+
+- 摘要泄漏：`HTMLContent` 把 `alt` / `title` 无条件当作图说；论坛 `class="smoji"` 表情（如「目瞪口呆」）被升级成正文配图块，拆开句子并把 alt 写成图说。`plainText(from:)` 把图说算进文本，Feed 摘要里因此夹进「image」。`standaloneExcerpt()` 拿带「image」的摘要去和正文首段比较，认不出是同一段，于是阅读区再画出灰色斜体简介，正文开头又重复一遍。已存 `body_json` 的修复原先只在「HTML 有图且存储块图数为 0」时重解析；跳过表情后图数减少，这篇不会被自动清理。
+- 局部裁切：缓存里的配图本身是完整的 1612×1157，不是源站裁过。更关键的是，图片段落沿用了正文的 `minimumLineHeight` / `maximumLineHeight` 锁定（按正文字高，约一行），TextKit 行框无法长到真实图片高度。`cellFrame` 仍按像素比画出整图，于是图向上溢出、被 `clipsToBounds` 裁成一条（只剩顶部或底部的深色栏），并盖住「我靠我本来看到…」这句上文。次要因素：`cellSize()` 第一次调用时 `lastLineWidth` 可能为 0，曾按宽度 1 算高度；占位还残留 `min(width, 480)` 和初始 `240×120`；加载后若只 `invalidateIntrinsicContentSize`，SwiftUI 在实现了 `sizeThatFits` 时不一定重新量高。绘制若跟 `NSImage.size` 而不是像素尺寸，源矩形也可能和排版框对不齐。预览区硬性 `maxHeight: 900` 不利于长截图，已改为按比例可滚动。
+
+统一规则：只保留一套 `ArticleImageMetrics`。渲染宽度取正文栏宽与真实像素宽的较小值，高度按像素比计算，不放大、不固定高度、不使用 `aspectFill` / `scaledToFill`、不为正文图加宽度上限补丁。横图、竖图、长截图、图表同一规则。图片仍作为 TextKit 1 附件参与正文流（保留 `FittingTextView`、`relayoutImages`、容器坐标 `cellFrame`），加载完成后按真实尺寸更新行框，失败可点击重试，点击仍可在栏内放大。表情图不进入正文配图；通用 alt / 文件名不进入简介、正文或图说。上下留白仍是 12–16 点。未改列表行（摘要 74 点 / 简洁 56 点）和工具栏未读入口。
+
+改法：
+
+- 解析时跳过表情图；图说只保留可用说明；`plainText` 不再输出通用 alt。显示层对已有摘要做同样清洗，并放宽「摘要是否由正文裁出」的比较，避免灰条重复简介。`loadBody` 在存储块仍含表情图或通用图说时重解析并写回。
+- 图片段落不再锁定 `min/maxLineHeight`，行高改由附件的真实像素尺寸决定。`cellSize()` 在尚无行宽时回退到 `ReaderTheme.readerMaxWidth`，不再用宽度 1。去掉 480 / 240 宽度补丁。用完整位图按比例画进目标框。加载完成后仍通过 `relayoutImages` 与 `intrinsicContentSize` 更新行框，不另加 `sizeThatFits`（曾把栏宽误当成 2 倍像素宽度，把横图算得过高）。预览改为按比例可滚动，不再把长图硬限制在 900 点内裁看。渲染时再次跳过表情 URL 和通用图说。
+
+回归清单（须在运行中的 Debug 窗口逐项确认，不能只看编译）：烧饼论坛该篇（整图可见、无灰色「image」简介、无「目瞪口呆」图说、句子不被拆开）；A阿里技术《一个 7B 模型服务冷启动要 2 分半，我们把它压进了 12 秒》（「删几个 import」配图不再盖住文字，文首署名不被蓝色条挡住）；Ben's Bites《How I got seduced》；以及正文提取表中的既有样本（v2ex 图片帖、其他烧饼配图、Hugging Face、OpenAI 预告等）。并检查冷/热缓存、快速滚动、窗口与分栏缩放、字号变化、切换文章。
+
+实机验收（2026-11-27，太平洋时间约 8:26 PM PST，单窗口 Debug）：烧饼论坛该篇通过——配图按 1612×1157 原比完整显示（栏宽 570 点时截图像素约 1140×818），上文「我靠我本来看到有个 ChatGPT Team 5 席位试用」可见，无灰色「image」简介，无「目瞪口呆」图说，点击可放大并滚动预览。A阿里技术该篇文首通过——署名「原创 徐子雯 张琦 2026-11-27 18:01 浙江」在首图上方可见，首图不再收成一条蓝杠，图下「少做一点、并行做一点…」未被挡住。该篇「删几个 import」段的近景截图、Ben's Bites《How I got seduced》、以及 v2ex / 其他烧饼 / Hugging Face / OpenAI 预告等样本的逐项实机复核，本轮未做完。进程重启后走磁盘缓存，图片能立刻按真实比例排版。
+
+改动文件：`Reader/Feeds/HTMLContent.swift`、`Reader/Models/Models.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/Views/ArticleReaderView.swift`、`Reader/Theme.swift`、`BACKLOG.md`。未提交，未推送，未改 v0.1.0。
+
 ### 联动式分栏（Cascading Resize，2026-11-26，太平洋时间约 3:53 AM PST）
 
 任务：重新梳理三栏尺寸约束与拖拽联动。编号按用户约定：1 号线为窗口左边界，2 号线为订阅栏与内容列表之间，3 号线为内容列表与正文之间，4 号线为窗口右边界。要求向左拖 3 号线时，列表未到下限只动 3 号线；列表到下限后不再被压缩，2、3 号线同步左移并压缩侧栏；侧栏到迷你下限后两条线一起停住。反向拖动应连续、自然。文章、视频和未来的文档列表共用同一套规则。
@@ -280,6 +340,26 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 改动文件：`Reader/Theme.swift`、`Reader/Views/ArticleListView.swift`、`Reader/Views/SettingsView.swift`、`BACKLOG.md`。未提交，未推送，未纳入 v0.1.0 发布包。
 
 请在运行中的窗口确认：简洁模式下各行等高、单行标题顶部对齐且不裁切、已读仍留蓝点位置、Logo 对齐；摘要模式同样等高；设置里更改样式立即作用于当前列表且选中项和滚动位置仍在；重启后偏好保持。本机无屏幕录制权限，不能代为拖动分栏或逐项点选验收。
+
+#### 列表标题与简介改为紧凑排列（2026-11-27，太平洋时间约 7:30 AM PST）
+
+用户反馈标题和简介被弹性空白撑开。根因是标题、简介各自用两行的 `minHeight` / `maxHeight` 占住空间，单行标题下方会空出一行。本轮保持已经交付的统一行高（简洁 67 点、摘要 101 点，公式未改），同一模式内各行仍等高。标题和简介按实际行数紧凑排列（仍最多两行），来源固定左下、时间固定右下，中间只用 `Spacer` 把元信息推到底部，不再把标题和简介彼此撑开。
+
+#### 去掉中间列表的重复标题与未读数（2026-11-27，太平洋时间约 7:50 AM PST）
+
+中间栏顶部原先重复显示订阅源/集合名称和「N 篇未读」，并带分隔线。该头部已去掉，列表从工具栏下方直接开始。名称仍在顶部工具栏，未读数以 11 点灰色文字放在标题旁边（有未读显示「N 篇未读」，否则「N 篇」）。右侧正文顶部居中的来源 Logo 与名称未改。列表行样式与刷新、未读计数、选中逻辑未改。
+
+#### 按确认方案统一列表行布局（2026-11-27，太平洋时间约 8:30 AM PST）
+
+此前简洁 67 点 / 摘要 101 点的两行标题与简介占位，以及中间 `Spacer`，已由本轮整体替换，不再叠加补丁。复用现有 `ArticleListView` / `ArticleRow`，两种模式各用一套 `ArticleListLayout` 轻量参数（`ArticleListDisplayMode.layout`），不新增组件或依赖。右侧正文、工具栏标题与未读数（上一小节已去掉中间列表头部）、刷新调度与视频布局未改。显示模式开关仍只在 **设置 › 外观 › 文章列表样式**，主界面不加控件。
+
+字体为 macOS 系统字体（英文 SF Pro，中文苹方）。标题 16 点 Semibold，始终同一字重，选中或未读不改变尺寸和字重；未读仍靠固定位置的蓝点表示。简介 11.5 点 Regular、次级灰色；来源与时间 10.5 点 Regular，左来源、右时间。Logo 26×26 点，独立于文字区并垂直居中，与文字间距 10 点。上下内边距 10 点。选中为系统蓝、圆角 6 点。分隔线为极浅色、1 个物理像素。
+
+摘要模式为三层单行结构：标题、简介、来源/时间；标题与简介超出以省略号截断。简洁模式去掉简介层并按同一套度量重算行高，不保留简介占位。行高取 `NSLayoutManager.defaultLineHeight` 与字形上下延伸的较大值并向上取整，加上 4 点层距和上下 10 点内边距：简洁 56 点，摘要 74 点。悬停截断标题时用系统 tooltip 显示完整标题。拖动分栏时标题单行截断，不溢出或重叠。
+
+改动文件：`Reader/Theme.swift`（新增 `ArticleListLayout`）、`Reader/Views/ArticleListView.swift`、`Reader/Views/SettingsView.swift`（仅更新样式说明）、`Reader/ReaderApp.swift`（截图预览与新参数对齐）、`BACKLOG.md`。未提交，未推送，未改 v0.1.0。
+
+请在运行中的窗口确认：简洁行高明显低于摘要且无简介空白；两种模式各自等高；标题始终 16 点 Semibold；悬停截断标题可见全文；未读蓝点位置固定；选中不改变尺寸和字重；设置中切换样式立即生效；拖动分栏不裁切文字。
 
 ### 原文查看白屏与加载过慢（2026-11-26，太平洋时间约 4:50 AM PST）
 
@@ -369,6 +449,7 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 | 普通资讯（RSS 仅为导语） | OpenAi news | GPT-6 models demonstrate intrinsic protein-design capabilities | complete/rss，135 字、0 图 | complete/page，28170 字、14 图（约 4.0 秒） |
 | 原网页懒加载图 | Hacker news | Euro-Office comes to your desktop with the Nextcloud Office Desktop app | 已是 complete/page，16661 字、37 图 | 保持 |
 | 普通资讯/代理图片 | 小米技术 | 小米 × CNCC 2026，亮点预告！ | complete/rss，44 字、4 张代理图 | 本地已有图，未再抓（微信原文常需登录，未编造成功） |
+| 图表/GIF/横图（长期图片排版样本） | Ben's Bites | How I got seduced | complete/rss，正文约 6537 字，HTML 有 15 张图，但历史 `body_json` 为 0 个图片块 | 打开时应按 HTML 重新解析并显示原图（优先 data-attrs / 解包后的地址），保持比例、居中；点击可在当前栏放大 |
 
 `HTMLContent.selfCheck` 在同一练习中失败数为 0。未打包、未改 v0.1.0、未提交。列表行高与切篇性能的未提交改动仍保留。
 
@@ -544,6 +625,23 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 已替换应用图标（2026-11-26，太平洋时间约 4:36 AM PST）：用户提供的透明文档 Logo 已写入 `Reader/Assets.xcassets/AppIcon.appiconset` 的全部 macOS 槽位。原图 1312×1199，未拉伸，按可见图形居中放在透明方画布上并留出约 12% 边距，避免系统圆角裁到橙色折角。未改界面，未推送。
 
 
+## 订阅源自动刷新与增量更新（2026-11-27，约 6:26 AM PST）
+
+根因：设置里的「启动时刷新 / 定时刷新」是禁用的占位（「后续版本提供」）。`bootstrap` 只在资料库为空或首次导入 OPML 时刷新，已有 5000+ 篇文章时启动不会检查更新。没有统一调度器，也没有睡眠唤醒、网络恢复或回到前台的刷新判断。条件请求未使用（etag 列全为空）。刷新结束后 `reloadFromStore()` 会清空正文缓存并 `revealSelectedArticle()`，容易打断阅读。
+
+已改：
+
+- 统一 `FeedRefreshScheduler`：启动检查、默认每 15 分钟、唤醒 / 网络恢复 / 回到前台时按上次刷新时间判断；手动刷新保留。自动与手动共用同一队列，不会并行跑两套相同工作。
+- 设置 › 通用：自动刷新开关、间隔（15 分钟 / 30 分钟 / 每小时），以及上次成功刷新时间和失败状态。默认开启、每 15 分钟。
+- 条件请求（ETag / Last-Modified）与失败退避；并发仍为 6 路；解析在刷新 actor，不挡主线程。
+- 新增文章增量写入 `AppState` 并更新未读计数，不清空正文缓存，不把列表强制滚回顶部；阅读中插入时按原先可见条目锚定。
+- 「今天」「昨天」随日历日变化更新（`NSCalendarDayChanged`）。
+- 不为每个订阅源单独建定时器，不因新增文章全量重载 AppState，不批量预取正文图片或原网页。
+
+实测（真实库，`--exercise-feed-refresh`，太平洋时间约 6:22–6:26 AM PST）：刷新前 54 个源、5227 篇，上次刷新约在 2026-11-26 06:44 AM PST（已间隔约 23 小时）。第一次刷新：成功 46、失败 8、新增 711、耗时 217.70 秒，进程 RSS 161.4MB → 830.6MB，CPU 用户 42.71 秒 / 系统 1.33 秒。第二次：成功 50、其中 304 未修改 25、失败 4、新增 32、耗时 53.09 秒。选中文章与正文缓存保持。间隔门闩通过。仍失败的源包括长期 404 的 Bingo / Owen，以及当时 503 / 无条目的源，由退避处理。RSS 增量本身不代表活窗口里列表是否跳动，请在当前 Debug 窗口确认。
+
+未开新的并行任务，未推送，未改 v0.1.0。
+
 ## 架构审查确认项（2026-11-26，t332u）
 
 本轮只做审查、隔离测量和文档，不改业务代码、不重构、不推送。详细证据见 `docs/review/`：`ARCHITECTURE_REVIEW.md`、`TECHNICAL_DEBT.md`、`PERFORMANCE_REPORT.md`、`REFACTOR_PLAN.md`、`REVIEW_SUMMARY.md`。
@@ -569,7 +667,7 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 - **D-08**（P1，已确认）播放器脚本桥会把页面 `href` 等写入 `player-events.log`。生产应关闭 debug 落盘。
 - **D-10**（P1，已确认；最终生效值待验证）`ContentView` 最小 900×560 与 `ReaderTheme` 窗口最小约 718×440 双源。
 - **D-13**（P1，已确认）正式库中 90 个 `unique_key` 跨两个源重复，「全部文章」会看到两行。先定显示规则，不改主键。
-- **D-14 / D-20**（P2，已确认）`feeds.etag` / `last_modified` 未用于条件请求；刷新会话为 ephemeral。将来接 etag 时必须正确处理 HTTP 304 空 body。
+- **D-14 / D-20**（P2，已在 2026-11-27 处理）`feeds.etag` / `last_modified` 已用于条件请求，HTTP 304 空 body 计为未修改、不入库新条目。刷新会话仍为 ephemeral，令牌存在资料库中。2026-11-27 约 6:26 AM PST 在真实库（54 源 / 先 5227 篇）第二次刷新：50 个成功检查中 25 个为 304，耗时 53.09 秒（第一次全量 217.70 秒、新增 711 篇）。
 - **D-16**（P2，已确认）`LibraryStore.swift` 约第 741 行用字符串拼接删除 `feed_icons`，应改为参数绑定。
 - **D-17**（P2，已确认）`MockData.swift` 与 `OpenOriginalButton` 生产路径无引用，确认截图工具链后可移出正式 target。本轮未删。
 

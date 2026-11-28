@@ -922,6 +922,8 @@ final class ReaderSplitController: NSViewController, @preconcurrency NSSplitView
 
 struct WindowTitleSync: NSViewRepresentable {
     var title: String
+    var subtitle: String = ""
+    var hidesSystemTitle: Bool = false
 
     func makeNSView(context: Context) -> WindowChromeView {
         WindowChromeView(frame: .zero)
@@ -929,6 +931,8 @@ struct WindowTitleSync: NSViewRepresentable {
 
     func updateNSView(_ view: WindowChromeView, context: Context) {
         view.representedTitle = title
+        view.representedSubtitle = subtitle
+        view.hidesSystemTitle = hidesSystemTitle
         DispatchQueue.main.async {
             view.applyChrome()
         }
@@ -938,6 +942,8 @@ struct WindowTitleSync: NSViewRepresentable {
 /// 同步窗口标题，并把窗口限制在当前屏幕的 visibleFrame 内（不含菜单栏和程序坞）。
 final class WindowChromeView: NSView {
     var representedTitle: String = ""
+    var representedSubtitle: String = ""
+    var hidesSystemTitle = false
     private var observers: [NSObjectProtocol] = []
     private weak var observedWindow: NSWindow?
 
@@ -949,9 +955,15 @@ final class WindowChromeView: NSView {
 
     func applyChrome() {
         guard let window else { return }
-        if window.title != representedTitle, !representedTitle.isEmpty {
+        if !representedTitle.isEmpty, window.title != representedTitle {
             window.title = representedTitle
-            window.titleVisibility = .visible
+        }
+        if window.subtitle != representedSubtitle {
+            window.subtitle = representedSubtitle
+        }
+        let visibility: NSWindow.TitleVisibility = hidesSystemTitle ? .hidden : .visible
+        if window.titleVisibility != visibility {
+            window.titleVisibility = visibility
         }
         WindowPlacement.fit(window)
     }

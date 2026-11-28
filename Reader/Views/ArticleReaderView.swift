@@ -12,6 +12,8 @@ struct ArticleReaderView: View {
     @AppStorage("readingMaxWidth") private var readingMaxWidth = Double(ReadingTokens.defaultMaxWidth)
     @State private var isShowingOriginal = false
     @State private var originalSession = OriginalPageSession.shared
+    @State private var previewImage: NSImage?
+    @State private var previewCaption = ""
 
     private func typography(for article: Article) -> ReadingTypography {
         ReadingTypography.current(
@@ -54,6 +56,13 @@ struct ArticleReaderView: View {
 
                 if showingOriginal, originalURL(for: article) != nil {
                     originalOverlay
+                }
+
+                if let previewImage {
+                    ArticleImagePreview(image: previewImage, caption: previewCaption) {
+                        self.previewImage = nil
+                        self.previewCaption = ""
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -131,7 +140,11 @@ struct ArticleReaderView: View {
                 ArticleStructuredBody(
                     typography: typography,
                     blocks: article.blocks,
-                    referer: article.url
+                    referer: article.url,
+                    onPreviewImage: { image, caption in
+                        previewImage = image
+                        previewCaption = caption
+                    }
                 )
             }
             .frame(maxWidth: typography.maxWidth, alignment: .topLeading)
@@ -363,6 +376,7 @@ struct SelectableArticleBody: NSViewRepresentable {
     let typography: ReadingTypography
     let blocks: [ArticleBlock]
     let referer: String
+    var onPreviewImage: ((NSImage, String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -401,31 +415,90 @@ struct SelectableArticleBody: NSViewRepresentable {
         guard coordinator.renderedKey != key else { return }
         coordinator.renderedKey = key
         coordinator.referer = referer
+        coordinator.onPreviewImage = onPreviewImage
         let attributed = ArticleBodyRenderer.attributedString(
             typography: typography,
             blocks: blocks,
             referer: referer,
             onImage: { [weak coordinator] in
-                coordinator?.textView?.invalidateIntrinsicContentSize()
-                coordinator?.textView?.needsLayout = true
-                coordinator?.textView?.layoutSubtreeIfNeeded()
-                coordinator?.textView?.invalidateIntrinsicContentSize()
-                coordinator?.textView?.window?.invalidateCursorRects(for: coordinator?.textView ?? NSView())
+                Task { @MainActor in
+                    coordinator?.relayoutImages()
+                }
+            },
+            onPreview: { [weak coordinator] image, caption in
+                Task { @MainActor in
+                    coordinator?.requestPreview(image, caption: caption)
+                }
             }
         )
         view.textStorage?.setAttributedString(attributed)
         view.invalidateIntrinsicContentSize()
     }
 
-    final class Coordinator {
+    /// AppKit 附件回调会从主线程或已经 hop 到主线程的任务到达；类本身只在主线程读写。
+    final class Coordinator: @unchecked Sendable {
         var renderedKey = ""
         var referer = ""
+        var onPreviewImage: ((NSImage, String) -> Void)?
         weak var textView: FittingTextView?
+
+        @MainActor
+        func requestPreview(_ image: NSImage, caption: String) {
+            onPreviewImage?(image, caption)
+        }
+
+        @MainActor
+        func relayoutImages() {
+            guard let textView, let storage = textView.textStorage else { return }
+            let length = storage.length
+            guard length > 0 else { return }
+            let range = NSRange(location: 0, length: length)
+            // 附件高度在异步加载后已变，必须让 TextKit 重新生成字形和行框。
+            // 只 invalidateIntrinsicContentSize 或只 invalidateLayout，行高可能仍按占位计算，图片会画到前后段落上。
+            storage.beginEditing()
+            storage.edited(.editedAttributes, range: range, changeInLength: 0)
+            storage.endEditing()
+            if let layoutManager = textView.layoutManager {
+                layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+                layoutManager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
+                layoutManager.invalidateDisplay(forCharacterRange: range)
+                if let container = textView.textContainer {
+                    layoutManager.ensureLayout(for: container)
+                }
+            }
+            textView.invalidateIntrinsicContentSize()
+            textView.superview?.invalidateIntrinsicContentSize()
+            textView.needsDisplay = true
+            textView.window?.invalidateCursorRects(for: textView)
+        }
     }
 }
 
 final class FittingTextView: NSTextView {
     weak var coordinator: SelectableArticleBody.Coordinator?
+
+    /// 使用 TextKit 1。默认的 `NSTextView()` 在近期系统上走 TextKit 2，增量排版在附件尺寸异步变化时
+    /// 不会稳定重建行框，`NSTextAttachmentCell` 的 `cellFrame` 也会和实际绘制不一致，从而偶发盖住前后段落。
+    init() {
+        let container = NSTextContainer(size: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = false
+        let storage = NSTextStorage()
+        storage.addLayoutManager(layoutManager)
+        layoutManager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+        clipsToBounds = true
+        isHorizontallyResizable = false
+        isVerticallyResizable = true
+        minSize = .zero
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textContainerInset = .zero
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override var intrinsicContentSize: NSSize {
         guard let container = textContainer, let manager = layoutManager else {
@@ -457,7 +530,8 @@ enum ArticleBodyRenderer {
         typography: ReadingTypography,
         blocks: [ArticleBlock],
         referer: String,
-        onImage: @escaping @Sendable () -> Void
+        onImage: @escaping @Sendable () -> Void,
+        onPreview: @escaping @Sendable (NSImage, String) -> Void = { _, _ in }
     ) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let bodyFont = typography.bodyNSFont
@@ -487,16 +561,29 @@ enum ArticleBodyRenderer {
             case .code, .table:
                 break
             case .image(let url, let caption):
+                if HTMLContent.isEmoticonImage(url: url) { break }
+                let visibleCaption = HTMLContent.usableImageCaption(caption)
                 let attachment = NSTextAttachment()
-                let cell = RemoteImageAttachmentCell(url: url, referer: referer, onUpdate: onImage)
+                let cell = RemoteImageAttachmentCell(
+                    url: url,
+                    referer: referer,
+                    caption: visibleCaption,
+                    onUpdate: onImage,
+                    onPreview: onPreview
+                )
                 attachment.attachmentCell = cell
-                result.append(NSAttributedString(attachment: attachment))
+                let imageString = NSMutableAttributedString(attachment: attachment)
+                imageString.addAttributes([
+                    .font: bodyFont,
+                    .paragraphStyle: typography.imageParagraphStyle
+                ], range: NSRange(location: 0, length: imageString.length))
+                result.append(imageString)
                 result.append(NSAttributedString(string: "\n", attributes: [
                     .font: bodyFont,
-                    .paragraphStyle: bodyStyle
+                    .paragraphStyle: typography.imageParagraphStyle
                 ]))
-                if !caption.isEmpty {
-                    append(result, caption + "\n", font: captionFont, color: secondary, style: typography.metaParagraphStyle)
+                if !visibleCaption.isEmpty {
+                    append(result, visibleCaption + "\n", font: captionFont, color: secondary, style: typography.imageCaptionParagraphStyle)
                 }
             }
         }
@@ -555,24 +642,101 @@ enum ArticleBodyRenderer {
     }
 }
 
+
+/// 正文图片统一尺寸：按真实像素比适配栏宽，不放大、不裁切、不使用固定高度或宽度上限补丁。
+enum ArticleImageMetrics {
+    static func fitted(pixelSize: NSSize, columnWidth: CGFloat) -> NSSize {
+        let pixelWidth = max(pixelSize.width, 1)
+        let pixelHeight = max(pixelSize.height, 1)
+        let column = max(columnWidth, 1)
+        let drawWidth = min(pixelWidth, column)
+        let drawHeight = drawWidth * (pixelHeight / pixelWidth)
+        return NSSize(width: ceil(drawWidth), height: ceil(drawHeight))
+    }
+
+    static func pixelSize(of image: NSImage) -> NSSize {
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return NSSize(width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
+        }
+        var width = 0
+        var height = 0
+        for representation in image.representations {
+            width = max(width, representation.pixelsWide)
+            height = max(height, representation.pixelsHigh)
+        }
+        if width > 0, height > 0 {
+            return NSSize(width: CGFloat(width), height: CGFloat(height))
+        }
+        return NSSize(width: max(image.size.width, 1), height: max(image.size.height, 1))
+    }
+
+    static func aspectFitRect(_ size: NSSize, in rect: NSRect) -> NSRect {
+        let scale = min(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+        let width = size.width * scale
+        let height = size.height * scale
+        return NSRect(
+            x: rect.midX - width / 2,
+            y: rect.midY - height / 2,
+            width: width,
+            height: height
+        )
+    }
+
+    /// 将整张位图装入目标框，源矩形始终是完整像素，避免 `NSImage.size` 与像素不一致时被裁切。
+    static func draw(_ image: NSImage, in rect: NSRect) {
+        let dest = aspectFitRect(pixelSize(of: image), in: rect.integral)
+        guard dest.width > 0, dest.height > 0 else { return }
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let context = NSGraphicsContext.current?.cgContext {
+            context.saveGState()
+            context.translateBy(x: dest.origin.x, y: dest.origin.y + dest.height)
+            context.scaleBy(x: 1, y: -1)
+            context.interpolationQuality = .high
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: dest.width, height: dest.height))
+            context.restoreGState()
+            return
+        }
+        image.draw(
+            in: dest,
+            from: NSRect(origin: .zero, size: image.size),
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: true,
+            hints: [.interpolation: NSImageInterpolation.high]
+        )
+    }
+}
+
 final class RemoteImageAttachmentCell: NSTextAttachmentCell {
     private var loaded: NSImage?
     private var failed = false
     private var loading = false
     private var waitedLong = false
-    private var displaySize = NSSize(width: 120, height: 80)
+    private var displaySize = NSSize(width: ReaderTheme.readerMaxWidth, height: 120)
+    /// 最近一次排版时的行宽。`cellSize()` 拿不到行宽，必须靠它和 `cellFrame` 算出同一高度。
+    private var lastLineWidth: CGFloat = 0
     private let urlString: String
     private let referer: String
+    private let caption: String
     private let onUpdate: @Sendable () -> Void
+    private let onPreview: @Sendable (NSImage, String) -> Void
 
-    init(url: String, referer: String, onUpdate: @escaping @Sendable () -> Void) {
+    init(
+        url: String,
+        referer: String,
+        caption: String,
+        onUpdate: @escaping @Sendable () -> Void,
+        onPreview: @escaping @Sendable (NSImage, String) -> Void
+    ) {
         self.urlString = url
         self.referer = referer
+        self.caption = caption
         self.onUpdate = onUpdate
+        self.onPreview = onPreview
         super.init()
         if let remote = URL(string: url), let cached = ImageFetcher.shared.cached(remote) {
             loaded = cached
-            displaySize = fittedSize(cached.size, maxWidth: ReaderTheme.readerMaxWidth)
+            displaySize = ArticleImageMetrics.fitted(pixelSize: ArticleImageMetrics.pixelSize(of: cached), columnWidth: ReaderTheme.readerMaxWidth)
         } else {
             startLoading()
         }
@@ -583,13 +747,15 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
     }
 
     override func cellSize() -> NSSize {
-        displaySize
+        let width = lastLineWidth > 1 ? lastLineWidth : ReaderTheme.readerMaxWidth
+        refreshDisplaySize(maxWidth: width)
+        return displaySize
     }
 
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
         let rect = cellFrame.integral
         if let loaded {
-            loaded.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+            ArticleImageMetrics.draw(loaded, in: rect)
             return
         }
         NSColor.secondaryLabelColor.withAlphaComponent(0.12).setFill()
@@ -616,28 +782,35 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
     }
 
     override func cellFrame(for textContainer: NSTextContainer, proposedLineFragment lineFrag: NSRect, glyphPosition position: NSPoint, characterIndex charIndex: Int) -> NSRect {
-        let maxWidth = max(lineFrag.width, 80)
+        let maxWidth = max(lineFrag.width, 1)
+        lastLineWidth = maxWidth
+        refreshDisplaySize(maxWidth: maxWidth)
+        // 返回值必须是文本容器坐标。y = 0 会把附件放到容器顶部，尺寸变大后就会盖住上文。
+        let x = lineFrag.origin.x + max(0, (maxWidth - displaySize.width) / 2)
+        return NSRect(x: x, y: lineFrag.origin.y, width: displaySize.width, height: displaySize.height)
+    }
+
+    private func refreshDisplaySize(maxWidth: CGFloat) {
+        let width = max(maxWidth, 1)
         if let loaded {
-            displaySize = fittedSize(loaded.size, maxWidth: maxWidth)
+            displaySize = ArticleImageMetrics.fitted(pixelSize: ArticleImageMetrics.pixelSize(of: loaded), columnWidth: width)
+        } else if failed {
+            displaySize = NSSize(width: width, height: 72)
         } else {
-            displaySize = NSSize(width: min(maxWidth, 280), height: failed || waitedLong ? 72 : 80)
+            // 未得到真实像素尺寸前保持稳定占位，避免加载提示把高度再压缩一次引起跳动。
+            displaySize = NSSize(width: width, height: 120)
         }
-        return NSRect(x: 0, y: 0, width: displaySize.width, height: displaySize.height)
     }
 
     override func wantsToTrackMouse() -> Bool { true }
 
     override func trackMouse(with theEvent: NSEvent, in cellFrame: NSRect, of controlView: NSView?, untilMouseUp flag: Bool) -> Bool {
-        if failed { startLoading(force: true) }
+        if let loaded {
+            onPreview(loaded, caption)
+        } else if failed {
+            startLoading(force: true)
+        }
         return true
-    }
-
-    private func fittedSize(_ size: NSSize, maxWidth: CGFloat) -> NSSize {
-        let width = max(size.width, 1)
-        let height = max(size.height, 1)
-        let drawWidth = min(width, maxWidth)
-        let drawHeight = drawWidth * (height / width)
-        return NSSize(width: ceil(drawWidth), height: ceil(drawHeight))
     }
 
     private func startLoading(force: Bool = false) {
@@ -672,6 +845,8 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
                         self.loaded = image
                         self.failed = false
                         self.waitedLong = false
+                        let maxWidth = self.lastLineWidth > 1 ? self.lastLineWidth : ReaderTheme.readerMaxWidth
+                        self.displaySize = ArticleImageMetrics.fitted(pixelSize: ArticleImageMetrics.pixelSize(of: image), columnWidth: maxWidth)
                     } else {
                         self.failed = true
                     }
@@ -700,6 +875,7 @@ struct ArticleStructuredBody: View {
     let typography: ReadingTypography
     let blocks: [ArticleBlock]
     let referer: String
+    var onPreviewImage: ((NSImage, String) -> Void)? = nil
 
     var body: some View {
         let parts = Self.segments(from: blocks)
@@ -708,7 +884,7 @@ struct ArticleStructuredBody: View {
                 switch part {
                 case .text(let group):
                     if !group.isEmpty {
-                        SelectableArticleBody(typography: typography, blocks: group, referer: referer)
+                        SelectableArticleBody(typography: typography, blocks: group, referer: referer, onPreviewImage: onPreviewImage)
                     }
                 case .code(let code):
                     ArticleCodeBlockView(code: code, typography: typography)
@@ -1124,3 +1300,67 @@ enum LightweightSyntax {
         return swift + python + js
     }
 }
+
+/// 在当前阅读栏内放大查看图片，不另开窗口。
+private struct ArticleImagePreview: View {
+    let image: NSImage
+    let caption: String
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.72)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onClose)
+
+            VStack(spacing: 12) {
+                ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(
+                            width: min(pixelWidth, 1400),
+                            height: min(pixelWidth, 1400) * (pixelHeight / max(pixelWidth, 1)),
+                            alignment: .center
+                        )
+                        .shadow(color: .black.opacity(0.28), radius: 16, y: 8)
+                        .onTapGesture(perform: onClose)
+                        .accessibilityLabel("查看大图")
+                }
+                .frame(maxWidth: min(pixelWidth, 1400), maxHeight: min(max(pixelHeight, 1), 900))
+
+                if !caption.isEmpty {
+                    Text(caption)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 640)
+                }
+
+                Button("关闭预览", action: onClose)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.18), in: Capsule())
+            }
+            .padding(24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityAddTraits(.isModal)
+        .onExitCommand(perform: onClose)
+    }
+
+    private var pixelWidth: CGFloat {
+        let widths = image.representations.map { CGFloat($0.pixelsWide) }
+        return max(widths.max() ?? image.size.width, 1)
+    }
+
+    private var pixelHeight: CGFloat {
+        let heights = image.representations.map { CGFloat($0.pixelsHigh) }
+        return max(heights.max() ?? image.size.height, 1)
+    }
+}
+

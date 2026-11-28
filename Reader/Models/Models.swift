@@ -73,6 +73,10 @@ struct Feed: Identifiable, Hashable, Sendable {
     var colorBlue: Double
     var lastRefreshedAt: Date? = nil
     var lastError: String? = nil
+    var etag: String? = nil
+    var lastModified: String? = nil
+    var refreshFailures: Int = 0
+    var refreshFailedAt: Date? = nil
     var sortIndex: Int = 0
     var unsubscribed: Bool = false
 
@@ -224,18 +228,21 @@ struct Article: Identifiable, Hashable, Sendable {
         return parts.joined(separator: " ")
     }
 
-    /// 列表可用的简介（允许来自摘要字段或正文截取）。空则缺省。
+    /// 列表可用的简介（允许来自摘要字段或正文截取）。空则缺省。去掉泄漏的图片 alt / 文件名。
     var listExcerpt: String {
-        excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        HTMLContent.strippingGenericImageLabels(excerpt)
     }
 
     /// 正文区只在有独立简介、且与正文开头不是同一段时展示。不把首段再当简介，也不生成新简介。
     func standaloneExcerpt() -> String? {
-        let trimmed = excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = HTMLContent.strippingGenericImageLabels(excerpt)
         guard !trimmed.isEmpty else { return nil }
         let body = firstBodyPlainText()
         guard !body.isEmpty else { return nil }
         if Self.isDerivedExcerpt(trimmed, from: body) {
+            return nil
+        }
+        if Self.isDerivedExcerpt(excerpt, from: body) {
             return nil
         }
         return trimmed
@@ -271,6 +278,7 @@ struct Article: Identifiable, Hashable, Sendable {
         var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasSuffix("...") { value = String(value.dropLast(3)) }
         if value.hasSuffix("…") { value.removeLast() }
-        return value.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+        return HTMLContent.strippingGenericImageLabels(value)
+            .replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
     }
 }

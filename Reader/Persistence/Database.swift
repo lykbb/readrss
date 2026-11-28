@@ -107,6 +107,16 @@ final class Database: @unchecked Sendable {
         migrateLibraryManagementColumns()
         migrateCaptionTables()
         migrateArticleBodyColumns()
+        migrateFeedRefreshColumns()
+    }
+
+    private func migrateFeedRefreshColumns() {
+        if !tableHasColumn("feeds", "refresh_failures") {
+            exec("ALTER TABLE feeds ADD COLUMN refresh_failures INTEGER NOT NULL DEFAULT 0")
+        }
+        if !tableHasColumn("feeds", "refresh_failed_at") {
+            exec("ALTER TABLE feeds ADD COLUMN refresh_failed_at REAL")
+        }
     }
 
     private func migrateCaptionTables() {

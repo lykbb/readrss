@@ -56,53 +56,23 @@ enum ReaderTheme {
     static let unreadDot: CGFloat = 8
     static let sourceBadge: CGFloat = 18
     static let sourceBadgeCorner: CGFloat = 4
-    static let listRowVerticalPadding: CGFloat = 8
     static let listRowCorner: CGFloat = 8
-    static let listTitleSize: CGFloat = 13
-    static let listExcerptSize: CGFloat = 12
-    static let listMetaSize: CGFloat = 11
-    static let listRowTitleLines = 2
-    static let listRowExcerptLines = 2
-    static let listRowInnerSpacing: CGFloat = 4
-    static let listRowMetaSpacing: CGFloat = 6
     static let coverCorner: CGFloat = 6
 
-    /// 系统字体一行的排版高度。取 Regular / 指定字重中较大者，避免未读标题用 Semibold 时被裁切。
+    /// 系统字体一行的排版高度。取 defaultLineHeight 与字形上下延伸的较大值并向上取整，避免下行字母被裁切。
     static func listLineHeight(size: CGFloat, weights: [NSFont.Weight] = [.regular]) -> CGFloat {
         let manager = NSLayoutManager()
-        let heights = weights.map { weight in
-            manager.defaultLineHeight(for: NSFont.systemFont(ofSize: size, weight: weight))
+        let heights = weights.map { weight -> CGFloat in
+            let font = NSFont.systemFont(ofSize: size, weight: weight)
+            let natural = font.ascender - font.descender + font.leading
+            return max(manager.defaultLineHeight(for: font), natural)
         }
         return ceil(heights.max() ?? size)
     }
 
-    static var listTitleLineHeight: CGFloat {
-        listLineHeight(size: listTitleSize, weights: [.regular, .semibold])
-    }
-
-    static var listTitleBlockHeight: CGFloat {
-        listTitleLineHeight * CGFloat(listRowTitleLines)
-    }
-
-    static var listExcerptLineHeight: CGFloat {
-        listLineHeight(size: listExcerptSize)
-    }
-
-    static var listExcerptBlockHeight: CGFloat {
-        listExcerptLineHeight * CGFloat(listRowExcerptLines)
-    }
-
-    static var listMetaLineHeight: CGFloat {
-        listLineHeight(size: listMetaSize)
-    }
-
-    /// 同一显示模式下所有条目共用的固定高度，已包含上下内边距。
-    static func listRowHeight(showsExcerpt: Bool) -> CGFloat {
-        var top = max(sourceBadge, listTitleBlockHeight)
-        if showsExcerpt {
-            top += listRowInnerSpacing + listExcerptBlockHeight
-        }
-        return (listRowVerticalPadding * 2) + top + listRowMetaSpacing + listMetaLineHeight
+    /// 列表分隔线高度：1 个物理像素。
+    static var listHairline: CGFloat {
+        1 / max(NSScreen.main?.backingScaleFactor ?? 2, 1)
     }
 
     /// 正文区：发布时间与标题的间距、元信息、简介与正文之间的统一节奏。
@@ -110,6 +80,79 @@ enum ReaderTheme {
     static let readerTimeToMeta: CGFloat = 4
     static let readerMetaToContent: CGFloat = 18
     static let readerExcerptToBody: CGFloat = 18
+}
+
+/// 文章列表两种显示模式共用同一行组件，只替换这一组轻量布局参数。
+/// 行高由真实字体度量、层间距与上下 10pt 内边距算出，简洁模式不含摘要占位。
+struct ArticleListLayout: Equatable, Sendable {
+    var showsExcerpt: Bool
+    var titleSize: CGFloat
+    var excerptSize: CGFloat
+    var metaSize: CGFloat
+    var logoSize: CGFloat
+    var logoTextSpacing: CGFloat
+    var unreadDotSize: CGFloat
+    var unreadToLogoSpacing: CGFloat
+    var textStackSpacing: CGFloat
+    var rowVerticalPadding: CGFloat
+    var rowHorizontalPadding: CGFloat
+    var rowCorner: CGFloat
+
+    static let compact = ArticleListLayout(
+        showsExcerpt: false,
+        titleSize: 16,
+        excerptSize: 11.5,
+        metaSize: 10.5,
+        logoSize: 26,
+        logoTextSpacing: 10,
+        unreadDotSize: ReaderTheme.unreadDot,
+        unreadToLogoSpacing: 8,
+        textStackSpacing: 4,
+        rowVerticalPadding: 10,
+        rowHorizontalPadding: 8,
+        rowCorner: 6
+    )
+
+    static let excerpt = ArticleListLayout(
+        showsExcerpt: true,
+        titleSize: 16,
+        excerptSize: 11.5,
+        metaSize: 10.5,
+        logoSize: 26,
+        logoTextSpacing: 10,
+        unreadDotSize: ReaderTheme.unreadDot,
+        unreadToLogoSpacing: 8,
+        textStackSpacing: 4,
+        rowVerticalPadding: 10,
+        rowHorizontalPadding: 8,
+        rowCorner: 6
+    )
+
+    var titleLineHeight: CGFloat {
+        ReaderTheme.listLineHeight(size: titleSize, weights: [.semibold])
+    }
+
+    var excerptLineHeight: CGFloat {
+        ReaderTheme.listLineHeight(size: excerptSize)
+    }
+
+    var metaLineHeight: CGFloat {
+        ReaderTheme.listLineHeight(size: metaSize)
+    }
+
+    /// 文字区高度：标题（+ 可选摘要）+ 来源/时间，不含 Logo 与外边距。
+    var textBlockHeight: CGFloat {
+        var height = titleLineHeight + textStackSpacing + metaLineHeight
+        if showsExcerpt {
+            height += textStackSpacing + excerptLineHeight
+        }
+        return height
+    }
+
+    /// 同一显示模式下所有条目共用的固定高度，已包含上下内边距。
+    var rowHeight: CGFloat {
+        rowVerticalPadding * 2 + max(logoSize, textBlockHeight)
+    }
 }
 
 
@@ -427,7 +470,13 @@ struct ReadingTypography: Equatable {
     }
 
     var excerptNSFont: NSFont {
-        ReadingFontFactory.font(theme: theme, cjkFont: cjkFont, script: script, role: .body, size: excerptPointSize)
+        let base = ReadingFontFactory.font(theme: theme, cjkFont: cjkFont, script: script, role: .body, size: excerptPointSize)
+        return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+    }
+
+    /// 图片上下留白，落在 12–16 点之间，并跟随用户段距微调。
+    var imageBlockSpacing: CGFloat {
+        min(16, max(12, paragraphSpacing))
     }
 
     /// 时间、作者、来源始终使用系统无衬线字体。
@@ -462,6 +511,30 @@ struct ReadingTypography: Equatable {
 
     var metaParagraphStyle: NSParagraphStyle {
         paragraphStyle(font: metaNSFont, cssLineHeight: 1.35, paragraphSpacing: 0, indent: 0)
+    }
+
+    var imageParagraphStyle: NSParagraphStyle {
+        // 正文段落会锁定 min/maxLineHeight；图片行必须放开，否则附件高度被压成正文字高，只露出一条而被裁切。
+        paragraphStyle(
+            font: bodyNSFont,
+            cssLineHeight: 1,
+            paragraphSpacing: 6,
+            indent: 0,
+            alignment: .center,
+            paragraphSpacingBefore: imageBlockSpacing,
+            lockLineHeight: false
+        )
+    }
+
+    var imageCaptionParagraphStyle: NSParagraphStyle {
+        paragraphStyle(
+            font: metaNSFont,
+            cssLineHeight: 1.35,
+            paragraphSpacing: imageBlockSpacing,
+            indent: 0,
+            alignment: .center,
+            paragraphSpacingBefore: 6
+        )
     }
 
     var titleLineHeight: CGFloat {
@@ -503,6 +576,9 @@ struct ReadingTypography: Equatable {
         if ReadingTokens.clampedBodySize(11) != 12 || ReadingTokens.clampedBodySize(30) != 26 {
             failures.append("body size clamp failed")
         }
+        if typography.imageParagraphStyle.maximumLineHeight != 0 || typography.imageParagraphStyle.minimumLineHeight != 0 {
+            failures.append("image paragraph must not lock line height, got min=\(typography.imageParagraphStyle.minimumLineHeight) max=\(typography.imageParagraphStyle.maximumLineHeight)")
+        }
         return failures
     }
 
@@ -512,18 +588,31 @@ struct ReadingTypography: Equatable {
     }
 
     /// 用 min/maxLineHeight 实现 CSS 式行高，不再设置 lineHeightMultiple，以免叠在字体固有行高之上。
-    private func paragraphStyle(font: NSFont, cssLineHeight: CGFloat, paragraphSpacing: CGFloat, indent: CGFloat) -> NSParagraphStyle {
+    private func paragraphStyle(
+        font: NSFont,
+        cssLineHeight: CGFloat,
+        paragraphSpacing: CGFloat,
+        indent: CGFloat,
+        alignment: NSTextAlignment = .left,
+        paragraphSpacingBefore: CGFloat = 0,
+        lockLineHeight: Bool = true
+    ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        let lineHeight = max(font.pointSize * cssLineHeight, naturalLineHeight(font))
-        style.minimumLineHeight = lineHeight
-        style.maximumLineHeight = lineHeight
+        if lockLineHeight {
+            let lineHeight = max(font.pointSize * cssLineHeight, naturalLineHeight(font))
+            style.minimumLineHeight = lineHeight
+            style.maximumLineHeight = lineHeight
+        } else {
+            style.minimumLineHeight = 0
+            style.maximumLineHeight = 0
+        }
         style.lineHeightMultiple = 1
         style.lineSpacing = 0
         style.paragraphSpacing = paragraphSpacing
-        style.paragraphSpacingBefore = 0
+        style.paragraphSpacingBefore = paragraphSpacingBefore
         style.headIndent = indent
         style.firstLineHeadIndent = indent
-        style.alignment = .left
+        style.alignment = alignment
         style.lineBreakMode = .byWordWrapping
         style.hyphenationFactor = 0
         return style
@@ -671,9 +760,9 @@ enum DisplayDate {
         let calendar = Calendar.current
         let formatter = DateFormatter()
         formatter.locale = locale
-        if calendar.isDateInToday(date) {
+        if calendar.isDate(date, inSameDayAs: now) {
             formatter.dateFormat = "今天 HH:mm"
-        } else if calendar.isDateInYesterday(date) {
+        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
             formatter.dateFormat = "昨天 HH:mm"
         } else if let weekAgo = calendar.date(byAdding: .day, value: -6, to: now), date >= weekAgo {
             formatter.dateFormat = "EEEE HH:mm"

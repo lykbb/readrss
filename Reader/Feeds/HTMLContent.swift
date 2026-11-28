@@ -15,7 +15,8 @@ enum HTMLContent {
             case .cover(let cover):
                 return [cover.caption]
             case .image(_, let caption):
-                return [caption]
+                let cleaned = usableImageCaption(caption)
+                return cleaned.isEmpty ? [] : [cleaned]
             case .code(let code):
                 return [code.text]
             case .table(let table):
@@ -119,6 +120,69 @@ enum HTMLContent {
         return trimmed.range(of: pattern, options: .regularExpression) != nil
     }
 
+
+    /// 通用文件名或占位 alt（如 image、picture.png），不应进入简介、正文或图说。
+    static func isGenericImageLabel(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if looksLikeMediaFilenameStub(trimmed) { return true }
+        let lower = trimmed.lowercased()
+        let exact = [
+            "image", "img", "images", "photo", "picture", "pic", "untitled", "file", "attachment",
+            "图片", "圖片", "插图", "插圖", "图像", "圖像"
+        ]
+        return exact.contains(lower)
+    }
+
+    static func usableImageCaption(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isGenericImageLabel(trimmed) else { return "" }
+        return trimmed
+    }
+
+    /// 去掉夹在正文里的占位 alt / 文件名，避免「试用 image 点开」这种泄漏。
+    static func strippingGenericImageLabels(_ text: String) -> String {
+        let pattern = #"(?i)(?<![A-Za-z0-9])(?:image|img|images|photo|picture|pic|untitled|file|attachment)(?:[-_]?\d*)?(?:\.(?:jpg|jpeg|png|gif|webp|avif|svg|bmp))?(?![A-Za-z0-9])"#
+        var value = text
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let range = NSRange(value.startIndex..., in: value)
+            value = regex.stringByReplacingMatches(in: value, options: [], range: range, withTemplate: " ")
+        }
+        return value
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 论坛表情、短 emoji 图不应作为正文配图块，否则会拆开句子并把 alt 当成图说。
+    static func isEmoticonImage(url: String, className: String = "", width: CGFloat? = nil, height: CGFloat? = nil) -> Bool {
+        let lowerClass = className.lowercased()
+        let classHints = ["smoji", "emoji", "emote", "smilie", "smiley", "wp-smiley"]
+        if classHints.contains(where: { lowerClass.contains($0) }) {
+            return true
+        }
+        let lowerURL = url.lowercased()
+        let pathHints = ["/smoji/", "/emoticons/", "/smilies/", "/emotes/"]
+        if pathHints.contains(where: { lowerURL.contains($0) }) { return true }
+        if let width, let height, width > 0, height > 0, width <= 48, height <= 48 {
+            return true
+        }
+        return false
+    }
+
+    static func storedBlocksNeedImageCleanup(_ blocks: [ArticleBlock]) -> Bool {
+        blocks.contains { block in
+            guard case .image(let url, let caption) = block.kind else { return false }
+            return isEmoticonImage(url: url) || (!caption.isEmpty && isGenericImageLabel(caption))
+        }
+    }
+
+    static func shouldReplaceStoredBlocks(stored: [ArticleBlock], parsed: [ArticleBlock]) -> Bool {
+        if stored.isEmpty, !parsed.isEmpty { return true }
+        if imageCount(in: parsed) > imageCount(in: stored) { return true }
+        if storedBlocksNeedImageCleanup(stored), !storedBlocksNeedImageCleanup(parsed) { return true }
+        return false
+    }
+
     static func shouldExpandFromOriginal(
         status: ArticleBodyStatus,
         source: ArticleContentSource,
@@ -205,6 +269,7 @@ enum HTMLContent {
         var currentCallout: ArticleCalloutStyle? = nil
         var bullets: [String] = []
         var lastPictureSource: String? = nil
+        var pendingFigcaption: String? = nil
 
         func collapseParagraph(_ raw: String) -> String {
             let marker = "\u{E000}"
@@ -299,8 +364,27 @@ enum HTMLContent {
                         }
                     case "br":
                         current.append("\u{2028}")
+                    case "figcaption":
+                        if !isClose {
+                            flushParagraph()
+                            if let close = findClose(html, from: parsed.end, name: "figcaption") {
+                                let inner = innerHTML(of: "figcaption", in: html, openEnd: parsed.end, closeEnd: close)
+                                let caption = collapseParagraph(plainText(from: inner))
+                                if !caption.isEmpty {
+                                    pendingFigcaption = caption
+                                }
+                                index = close
+                                continue
+                            }
+                        }
                     case "p", "div", "section", "article", "tr", "figure", "aside":
-                        if !isClose, let style = calloutStyle(from: parsed.attributes) {
+                        if isClose, name == "figure" {
+                            flushParagraph()
+                            attachFigcaption(&result, caption: pendingFigcaption)
+                            pendingFigcaption = nil
+                            currentKind = "p"
+                            currentCallout = nil
+                        } else if !isClose, let style = calloutStyle(from: parsed.attributes) {
                             flushParagraph()
                             currentKind = "c"
                             currentCallout = style
@@ -358,9 +442,18 @@ enum HTMLContent {
                             }
                         }
                         if let source = imageSource(from: attributes), let url = resolveURL(source, base: baseURL) {
-                            let caption = attributes["alt"] ?? attributes["title"] ?? parsed.attributes["alt"] ?? parsed.attributes["title"] ?? ""
+                            let className = attributes["class"] ?? parsed.attributes["class"] ?? ""
+                            let width = dimension(attributes["width"] ?? attributes["data-width"])
+                            let height = dimension(attributes["height"] ?? attributes["data-height"])
+                            if isEmoticonImage(url: url, className: className, width: width, height: height) {
+                                lastPictureSource = nil
+                                index = parsed.end
+                                continue
+                            }
+                            let rawCaption = attributes["alt"] ?? attributes["title"] ?? parsed.attributes["alt"] ?? parsed.attributes["title"] ?? ""
+                            let caption = usableImageCaption(decodeEntities(rawCaption))
                             flushParagraph()
-                            result.append(ArticleBlock(id: UUID(), kind: .image(url: url, caption: decodeEntities(caption))))
+                            result.append(ArticleBlock(id: UUID(), kind: .image(url: url, caption: caption)))
                         }
                         lastPictureSource = nil
                     case "a", "code", "kbd", "em", "i", "strong", "b":
@@ -378,7 +471,16 @@ enum HTMLContent {
         }
         flushParagraph()
         flushBullets()
+        attachFigcaption(&result, caption: pendingFigcaption)
         return result
+    }
+
+    private static func attachFigcaption(_ result: inout [ArticleBlock], caption: String?) {
+        guard let caption, !caption.isEmpty else { return }
+        guard let last = result.indices.last, case .image(let url, let existing) = result[last].kind else { return }
+        if existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result[last] = ArticleBlock(id: result[last].id, kind: .image(url: url, caption: caption))
+        }
     }
 
     private struct ParsedTag {
@@ -639,10 +741,17 @@ enum HTMLContent {
     static func imageSource(from attributes: [String: String]) -> String? {
         var candidates: [(String, Int)] = []
         func consider(_ raw: String?, bonus: Int) {
-            guard let raw, isUsableImageURL(raw) else { return }
+            guard let raw else { return }
+            let normalized = unwrapResizedCDNURL(raw)
+            guard isResolvableImageURL(normalized) else { return }
             var score = bonus
-            if isPlaceholderImageURL(raw) { score -= 120 }
-            candidates.append((raw, score))
+            if isPlaceholderImageURL(normalized) { score -= 120 }
+            if isLikelyOriginalImageURL(normalized) { score += 8 }
+            candidates.append((normalized, score))
+        }
+        if let attrs = decodeDataAttrs(attributes["data-attrs"]) {
+            consider(attrs["srcNoWatermark"], bonus: 50)
+            consider(attrs["src"], bonus: 45)
         }
         let lazyKeys = ["data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-url", "data-original-src"]
         for key in lazyKeys {
@@ -650,30 +759,147 @@ enum HTMLContent {
         }
         consider(bestSrcsetURL(attributes["data-srcset"]), bonus: 25)
         consider(bestSrcsetURL(attributes["srcset"]), bonus: 20)
-        consider(attributes["src"], bonus: 8)
+        consider(attributes["src"], bonus: 18)
         return candidates.max(by: { $0.1 < $1.1 })?.0
     }
 
+    /// 按 srcset 语法拆候选，不把 URL 内部的逗号（如 Substack `w_1456,c_limit`）当成条目分隔。
     static func bestSrcsetURL(_ srcset: String?) -> String? {
-        guard let srcset, !srcset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var best: (String, Int)?
-        for part in srcset.split(separator: ",") {
-            let bits = part.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            guard let url = bits.first, isUsableImageURL(url) else { continue }
-            var width = 0
-            if bits.count > 1 {
-                let descriptor = bits[1].lowercased()
-                if descriptor.hasSuffix("w"), let value = Int(descriptor.dropLast()) {
-                    width = value
-                } else if descriptor.hasSuffix("x"), let value = Double(descriptor.dropLast()) {
-                    width = Int(value * 1000)
-                }
-            }
-            if best == nil || width >= best!.1 {
-                best = (url, width)
+        srcsetCandidates(srcset).max(by: { $0.1 < $1.1 })?.0
+    }
+
+    static func srcsetCandidates(_ srcset: String?) -> [(String, Int)] {
+        guard let srcset else { return [] }
+        let text = srcset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+        var result: [(String, Int)] = []
+        var index = text.startIndex
+        func skipSeparators() {
+            while index < text.endIndex, text[index].isWhitespace || text[index] == "," {
+                index = text.index(after: index)
             }
         }
-        return best?.0
+        while index < text.endIndex {
+            skipSeparators()
+            guard index < text.endIndex else { break }
+            let urlStart = index
+            var urlEnd = index
+            var width = 0
+            var advanced = false
+            while index < text.endIndex {
+                let ch = text[index]
+                if ch.isWhitespace {
+                    let after = text.index(after: index)
+                    let rest = text[after...]
+                    if let descriptor = srcsetDescriptor(rest) {
+                        width = descriptor.width
+                        urlEnd = index
+                        index = descriptor.end
+                        advanced = true
+                        break
+                    }
+                    urlEnd = index
+                    advanced = true
+                    break
+                }
+                if ch == ",", looksLikeSrcsetURLStart(text[text.index(after: index)...]) {
+                    urlEnd = index
+                    advanced = true
+                    break
+                }
+                index = text.index(after: index)
+                urlEnd = index
+                advanced = true
+            }
+            if !advanced { break }
+            let url = String(text[urlStart..<urlEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if isResolvableImageURL(url) {
+                result.append((unwrapResizedCDNURL(url), width))
+            }
+        }
+        return result
+    }
+
+    private static func srcsetDescriptor(_ rest: Substring) -> (width: Int, end: String.Index)? {
+        var index = rest.startIndex
+        while index < rest.endIndex, rest[index].isWhitespace {
+            index = rest.index(after: index)
+        }
+        guard index < rest.endIndex else { return nil }
+        var tokenEnd = index
+        while tokenEnd < rest.endIndex, !rest[tokenEnd].isWhitespace, rest[tokenEnd] != "," {
+            tokenEnd = rest.index(after: tokenEnd)
+        }
+        let token = rest[index..<tokenEnd].lowercased()
+        let width: Int
+        if token.hasSuffix("w"), let value = Int(token.dropLast()) {
+            width = value
+        } else if token.hasSuffix("x"), let value = Double(token.dropLast()) {
+            width = Int(value * 1000)
+        } else {
+            return nil
+        }
+        return (width, tokenEnd)
+    }
+
+    private static func looksLikeSrcsetURLStart(_ rest: Substring) -> Bool {
+        let trimmed = rest.drop(while: { $0.isWhitespace || $0 == "," }).drop(while: { $0.isWhitespace })
+        return looksLikeResolvableImageURL(String(trimmed))
+    }
+
+    static func decodeDataAttrs(_ raw: String?) -> [String: String]? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        var result: [String: String] = [:]
+        for (key, value) in object {
+            if let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result[key] = text
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    /// 从带变换参数的 CDN 包装里取出原始地址，避免只用缩略图。
+    static func unwrapResizedCDNURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let markers = ["/image/fetch/", "/image/upload/"]
+        guard let marker = markers.first(where: { trimmed.localizedCaseInsensitiveContains($0) }) else {
+            return trimmed
+        }
+        guard let range = trimmed.range(of: marker, options: .caseInsensitive) else { return trimmed }
+        let tail = trimmed[range.upperBound...]
+        if let encoded = tail.range(of: "https%3A%2F%2F", options: .caseInsensitive) {
+            let decoded = tail[encoded.lowerBound...].removingPercentEncoding ?? String(tail[encoded.lowerBound...])
+            if isResolvableImageURL(decoded) { return decoded }
+        }
+        if let plain = tail.range(of: "https://", options: .caseInsensitive) {
+            let value = String(tail[plain.lowerBound...])
+            if isResolvableImageURL(value) { return value }
+        }
+        if let plain = tail.range(of: "http://", options: .caseInsensitive) {
+            let value = String(tail[plain.lowerBound...])
+            if isResolvableImageURL(value) { return value }
+        }
+        return trimmed
+    }
+
+    private static func dimension(_ raw: String?) -> CGFloat? {
+        guard let raw else { return nil }
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value.hasSuffix("px") { value = String(value.dropLast(2)) }
+        guard let number = Double(value), number > 0 else { return nil }
+        return CGFloat(number)
+    }
+
+    static func isLikelyOriginalImageURL(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        if lower.contains("/image/fetch/") || lower.contains("/image/upload/") { return false }
+        if lower.contains("w_") && lower.contains("c_limit") { return false }
+        return true
     }
 
     static func isUsableImageURL(_ raw: String) -> Bool {
@@ -681,6 +907,18 @@ enum HTMLContent {
         if trimmed.isEmpty || trimmed.hasPrefix("data:") || trimmed == "#" || trimmed.lowercased().hasPrefix("about:") { return false }
         if isPlaceholderImageURL(trimmed) && !looksLikeAbsoluteImageURL(trimmed) { return false }
         return true
+    }
+
+    static func isResolvableImageURL(_ raw: String) -> Bool {
+        guard isUsableImageURL(raw) else { return false }
+        return looksLikeResolvableImageURL(raw)
+    }
+
+    private static func looksLikeResolvableImageURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if looksLikeAbsoluteImageURL(trimmed) { return true }
+        if trimmed.hasPrefix("/") || trimmed.hasPrefix("./") || trimmed.hasPrefix("../") { return true }
+        return false
     }
 
     static func isPlaceholderImageURL(_ raw: String) -> Bool {
@@ -999,6 +1237,60 @@ enum HTMLContent {
         }
         if isRicher("<p>短帖完整结束。</p>", than: "短帖完整结束。") {
             failures.append("same short post should not be treated as richer")
+        }
+
+        let commaSrcset = imageSource(from: [
+            "src": "https://substackcdn.com/image/fetch/$s_!gYZ5!,w_1456,c_limit,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fb343d48c-52e2-4566-a3e0-76fcc458bd90_1100x1120.gif",
+            "srcset": "https://substackcdn.com/image/fetch/$s_!gYZ5!,w_424,c_limit,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fb343d48c-52e2-4566-a3e0-76fcc458bd90_1100x1120.gif 424w, https://substackcdn.com/image/fetch/$s_!gYZ5!,w_1456,c_limit,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fb343d48c-52e2-4566-a3e0-76fcc458bd90_1100x1120.gif 1456w",
+            "data-attrs": "{\"src\":\"https://substack-post-media.s3.amazonaws.com/public/images/b343d48c-52e2-4566-a3e0-76fcc458bd90_1100x1120.gif\",\"srcNoWatermark\":null}"
+        ])
+        if commaSrcset != "https://substack-post-media.s3.amazonaws.com/public/images/b343d48c-52e2-4566-a3e0-76fcc458bd90_1100x1120.gif" {
+            failures.append("substack srcset with commas should prefer the original image, got \(commaSrcset ?? "nil")")
+        }
+        let fragment = bestSrcsetURL("https://cdn.example.com/image/fetch/$s_!x!,w_424,c_limit,f_auto/https%3A%2F%2Fcdn.example.com%2Fa.gif 424w, https://cdn.example.com/image/fetch/$s_!x!,w_1456,c_limit,f_auto/https%3A%2F%2Fcdn.example.com%2Fa.gif 1456w")
+        if fragment != "https://cdn.example.com/a.gif" {
+            failures.append("srcset comma-in-url should unwrap the widest original, got \(fragment ?? "nil")")
+        }
+
+        let figureHTML = #"""
+        <p>intro</p><div class="captioned-image-container"><figure><picture><source type="image/webp" srcset="https://substackcdn.com/image/fetch/$s_!gYZ5!,w_424,c_limit,f_webp,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fchart_1100x588.png 424w, https://substackcdn.com/image/fetch/$s_!gYZ5!,w_1456,c_limit,f_webp,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fchart_1100x588.png 1456w" sizes="100vw"><img src="https://substackcdn.com/image/fetch/$s_!gYZ5!,w_1456,c_limit,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2Fchart_1100x588.png" width="1100" height="588" data-attrs='{"src":"https://substack-post-media.s3.amazonaws.com/public/images/chart_1100x588.png"}' alt=""></picture><figcaption class="image-caption">图表排版示意</figcaption></figure></div>
+        """#
+        let figureBlocks = blocks(from: figureHTML)
+        let figureImages = figureBlocks.compactMap { block -> (String, String)? in
+            if case .image(let url, let caption) = block.kind { return (url, caption) }
+            return nil
+        }
+        if figureImages.count != 1 {
+            failures.append("figure sample should yield one image, got \(figureImages.count) of \(figureBlocks.count)")
+        } else if figureImages[0].0 != "https://substack-post-media.s3.amazonaws.com/public/images/chart_1100x588.png" {
+            failures.append("figure sample should use the original image URL, got \(figureImages[0].0)")
+        } else if figureImages[0].1 != "图表排版示意" {
+            failures.append("figure caption should be kept, got \(figureImages[0].1)")
+        }
+
+        let forum = "<div class=\"post-content\"><p><img src=\"https://sb.sb.sb/smoji/bilibili-television/kjbmclnpcanc.webp\" alt=\"目瞪口呆\" class=\"smoji\">我靠我本来看到有个 ChatGPT Team 5 席位试用<p><img src=\"https://example.com/shot.png\" alt=\"image\" class=\"post-image\"><p>点开看到没 PayPal 了就死马当活马医</div>"
+        let forumBlocks = blocks(from: forum, baseURL: URL(string: "https://sb.sb/t/24034/"))
+        let forumImages = forumBlocks.compactMap { block -> (String, String)? in
+            if case .image(let url, let caption) = block.kind { return (url, caption) }
+            return nil
+        }
+        if forumImages.count != 1 {
+            failures.append("forum smoji should not become body images, got \(forumImages.count)")
+        } else if !forumImages[0].1.isEmpty {
+            failures.append("generic alt leaked as caption: \(forumImages[0].1)")
+        } else if forumImages[0].0.contains("/smoji/") {
+            failures.append("smoji url kept as body image")
+        }
+        let forumText = plainText(from: forumBlocks)
+        if forumText.contains("image") || forumText.contains("目瞪口呆") {
+            failures.append("alt leaked into plain text: \(forumText)")
+        }
+        if !forumText.contains("我靠我本来看到有个 ChatGPT Team 5 席位试用") {
+            failures.append("forum paragraph missing: \(forumText)")
+        }
+        let cleaned = strippingGenericImageLabels("我靠我本来看到有个 ChatGPT Team 5 席位试用 image 点开看到没 PayPal 了")
+        if cleaned.contains("image") {
+            failures.append("strippingGenericImageLabels failed: \(cleaned)")
         }
         return failures
     }

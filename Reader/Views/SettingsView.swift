@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage("readingBodyLineHeight") private var readingLineHeight = Double(ReadingTokens.defaultLineHeight)
     @AppStorage("readingParagraphSpacing") private var readingParagraphSpacing = Double(ReadingTokens.defaultParagraphSpacing)
     @AppStorage("readingMaxWidth") private var readingMaxWidth = Double(ReadingTokens.defaultMaxWidth)
+    @Bindable private var refreshPreferences = RefreshPreferences.shared
 
     private var typography: ReadingTypography {
         ReadingTypography.current(
@@ -56,7 +57,7 @@ struct SettingsView: View {
                     }
                 }
             } footer: {
-                Text("简洁模式只显示标题，并为每条预留两行标题高度。摘要模式额外预留两行简介。同一模式下所有条目高度保持一致。默认使用简洁模式。")
+                Text("简洁模式显示标题、来源和发布时间；摘要模式额外显示一行简介。标题与简介均单行显示，超出部分以省略号截断。同一模式下所有条目高度保持一致。切换样式后行高会重新计算，不会保留另一模式的占位空间。默认使用简洁模式。")
             }
         }
         .formStyle(.grouped)
@@ -66,20 +67,31 @@ struct SettingsView: View {
     private var general: some View {
         Form {
             Section {
-                Toggle("启动时刷新订阅源", isOn: .constant(false))
-                    .disabled(true)
-                Picker("定时刷新", selection: .constant("manual")) {
-                    Text("仅手动").tag("manual")
-                    Text("每三十分钟").tag("30")
-                    Text("每小时").tag("60")
+                Toggle("自动刷新订阅源", isOn: $refreshPreferences.autoRefreshEnabled)
+                Picker("刷新间隔", selection: $refreshPreferences.intervalMinutes) {
+                    ForEach(RefreshIntervalOption.allCases) { option in
+                        Text(option.title).tag(option.rawValue)
+                    }
                 }
-                .disabled(true)
+                .disabled(!refreshPreferences.autoRefreshEnabled)
             } footer: {
-                Text("订阅刷新将在后续版本提供。当前界面使用模拟数据。")
+                Text("开启后会在启动时检查更新，并在运行期间按间隔刷新。从睡眠中唤醒、网络恢复或重新回到前台时，若距离上次成功刷新已超过间隔，也会检查更新。可随时用「刷新」手动更新。")
+            }
+            Section {
+                LabeledContent("上次成功刷新", value: refreshPreferences.lastSuccessText)
+                LabeledContent("失败状态", value: refreshPreferences.failureText)
+            } footer: {
+                Text("失败的订阅源会逐渐拉长重试间隔，避免反复请求。手动刷新会立即再试。未变化的订阅源会使用条件请求，避免重复下载。")
             }
         }
         .formStyle(.grouped)
         .padding(8)
+        .onChange(of: refreshPreferences.autoRefreshEnabled) { _, _ in
+            FeedRefreshScheduler.shared.reschedule()
+        }
+        .onChange(of: refreshPreferences.intervalMinutes) { _, _ in
+            FeedRefreshScheduler.shared.reschedule()
+        }
     }
 
     private var reading: some View {

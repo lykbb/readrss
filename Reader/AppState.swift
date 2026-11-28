@@ -23,6 +23,12 @@ final class AppState {
     var refreshHint: String?
     var lastRefreshResult: RefreshResult?
     var lastFailures: [FeedFailure] = []
+    var calendarDay = Calendar.current.startOfDay(for: Date())
+    var listStabilityToken: UInt64 = 0
+    private var refreshTask: Task<Void, Never>?
+    private var pendingRefreshIDs: Set<UUID>?
+    private var pendingRefreshRespectBackoff = true
+    private var pendingRefreshContinuations: [CheckedContinuation<Void, Never>] = []
 
     private let store = LibraryStore.shared
     var expandedFolderIDs: Set<UUID> = []
@@ -357,7 +363,7 @@ final class AppState {
         return map
     }
 
-    func refresh(only feedIDs: [UUID]? = nil) {
+    func refresh(only feedIDs: [UUID]? = nil, reason: RefreshTrigger = .manual) {
         let selected: [Feed]
         if let feedIDs {
             let set = Set(feedIDs)
@@ -367,7 +373,18 @@ final class AppState {
         }
         let targets = selected.filter { LibraryImport.isNetworkFeed($0) }
         guard !targets.isEmpty else { return }
-        Task { await refreshFeeds(targets) }
+        enqueueRefresh(targets, respectBackoff: reason == .automatic)
+    }
+
+    func refreshAndWait(only feedIDs: [UUID]? = nil, reason: RefreshTrigger) async {
+        refresh(only: feedIDs, reason: reason)
+        if refreshTask == nil, pendingRefreshIDs == nil { return }
+        await withCheckedContinuation { continuation in
+            pendingRefreshContinuations.append(continuation)
+            if refreshTask == nil {
+                startRefreshLoopIfNeeded()
+            }
+        }
     }
 
     func cancelRefresh() {
@@ -749,7 +766,8 @@ final class AppState {
             let document = try OPMLParser.parse(data: data)
             try store.importDocument(document)
             reloadFromStore()
-            showHint("已导入 OPML")
+            showHint("已导入 OPML，正在刷新…")
+            refresh()
         } catch {
             URLPrompt.inform(title: "无法导入 OPML", message: error.localizedDescription)
         }
@@ -772,7 +790,7 @@ final class AppState {
             select(.feed(result.feed.id))
             if result.isNew {
                 showHint("已添加「\(result.feed.title)」，正在刷新…", persistent: true)
-                await refreshFeeds([result.feed])
+                await refreshAndWait(only: [result.feed.id], reason: .manual)
             } else {
                 showHint("已订阅「\(result.feed.title)」")
             }
@@ -864,42 +882,227 @@ final class AppState {
                 refreshHint = "订阅列表是空的"
                 return
             }
-            if needsRefresh || articles.isEmpty {
-                await refreshFeeds(feeds)
-            }
             prefetchFeedIcons()
+            FeedRefreshScheduler.shared.start(appState: self)
+            if needsRefresh || articles.isEmpty {
+                await refreshAndWait(reason: .automatic)
+            }
         } catch {
             isLibraryReady = true
             showHint(error.localizedDescription, persistent: true)
         }
     }
 
-    private func refreshFeeds(_ targets: [Feed]) async {
-        guard !isRefreshing else { return }
+    private func enqueueRefresh(_ targets: [Feed], respectBackoff: Bool) {
+        if pendingRefreshIDs == nil {
+            pendingRefreshIDs = Set(targets.map(\.id))
+        } else {
+            pendingRefreshIDs?.formUnion(targets.map(\.id))
+        }
+        if !respectBackoff {
+            pendingRefreshRespectBackoff = false
+        }
+        startRefreshLoopIfNeeded()
+    }
+
+    private func startRefreshLoopIfNeeded() {
+        guard refreshTask == nil else { return }
+        refreshTask = Task { @MainActor [weak self] in
+            await self?.runPendingRefreshes()
+        }
+    }
+
+    private func runPendingRefreshes() async {
+        while let targets = takePendingRefreshTargets() {
+            await refreshFeeds(targets, respectBackoff: pendingRefreshRespectBackoff)
+            pendingRefreshRespectBackoff = true
+        }
+        refreshTask = nil
+        let waiters = pendingRefreshContinuations
+        pendingRefreshContinuations = []
+        waiters.forEach { $0.resume() }
+    }
+
+    private func takePendingRefreshTargets() -> [Feed]? {
+        guard let ids = pendingRefreshIDs, !ids.isEmpty else {
+            pendingRefreshIDs = nil
+            return nil
+        }
+        pendingRefreshIDs = nil
+        let targets = feeds.filter { ids.contains($0.id) && LibraryImport.isNetworkFeed($0) }
+        return targets.isEmpty ? nil : targets
+    }
+
+    private func refreshFeeds(_ targets: [Feed], respectBackoff: Bool) async {
         isRefreshing = true
         refreshHint = "正在刷新订阅源…"
-        let result = await FeedRefreshService.shared.refresh(feeds: targets, store: store) { [weak self] hint in
+        let result = await FeedRefreshService.shared.refresh(
+            feeds: targets,
+            store: store,
+            respectBackoff: respectBackoff
+        ) { [weak self] hint in
             Task { @MainActor in
                 self?.refreshHint = hint
             }
         }
-        reloadFromStore()
+        applyRefreshResult(result)
+        isRefreshing = false
+
+        let automatic = respectBackoff
+        if !automatic || result.newArticles > 0 || result.failedFeeds > 0 {
+            if result.failedFeeds == 0 {
+                showHint("已更新 \(result.fetchedFeeds) 个订阅源，新增 \(result.newArticles) 篇")
+            } else {
+                showHint("成功 \(result.fetchedFeeds) 个，失败 \(result.failedFeeds) 个，新增 \(result.newArticles) 篇")
+            }
+        } else {
+            refreshHint = nil
+        }
+        prefetchFeedIcons()
+    }
+
+    private func applyRefreshResult(_ result: RefreshResult) {
         lastRefreshResult = result
         lastFailures = result.failures
-        if case .smart(.today) = selection, visibleArticles.isEmpty {
+        RefreshPreferences.shared.record(result: result)
+        applyFeedUpdates(result.updatedFeeds)
+        let newIDs = result.newArticleIDs.filter { articleIndex[$0] == nil }
+        if !newIDs.isEmpty {
+            insertArticles(store.loadArticles(ids: newIDs))
+        }
+        if case .smart(.today) = selection, visibleArticles.isEmpty, !articles.isEmpty {
             selection = .smart(.all)
             rebuildVisible()
         }
-        revealSelectedArticle()
-        isRefreshing = false
+    }
 
-        if result.failedFeeds == 0 {
-            showHint("已更新 \(result.fetchedFeeds) 个订阅源，新增 \(result.newArticles) 篇")
-        } else {
-            showHint("成功 \(result.fetchedFeeds) 个，失败 \(result.failedFeeds) 个，新增 \(result.newArticles) 篇")
+    private func applyFeedUpdates(_ updates: [FeedRefreshUpdate]) {
+        guard !updates.isEmpty else { return }
+        var byID = Dictionary(uniqueKeysWithValues: updates.map { ($0.feedID, $0) })
+        for index in feeds.indices {
+            guard let update = byID[feeds[index].id] else { continue }
+            feeds[index].siteURL = update.siteURL?.isEmpty == false ? update.siteURL! : feeds[index].siteURL
+            feeds[index].lastRefreshedAt = update.lastRefreshedAt
+            feeds[index].lastError = update.lastError
+            feeds[index].etag = update.etag
+            feeds[index].lastModified = update.lastModified
+            feeds[index].refreshFailures = update.refreshFailures
+            feeds[index].refreshFailedAt = update.refreshFailedAt
+            feedsByID[feeds[index].id] = feeds[index]
         }
-        prefetchFeedIcons()
-        prefetchNearbyArticleImages()
+    }
+
+    private func insertArticles(_ incoming: [Article]) {
+        let fresh = incoming.filter { articleIndex[$0.id] == nil }
+        guard !fresh.isEmpty else { return }
+        let calendar = Calendar.current
+        var insertedVisible = false
+        for article in fresh {
+            let index = Self.insertionIndex(for: article, in: articles)
+            articles.insert(article, at: index)
+            let feedIndex = Self.insertionIndex(for: article, in: articlesByFeed[article.feedID] ?? [])
+            articlesByFeed[article.feedID, default: []].insert(article, at: feedIndex)
+            if article.isUnread {
+                unreadByFeed[article.feedID, default: 0] += 1
+                addUnread(1, toFolderOfFeed: article.feedID)
+                smartCounts[.unread, default: 0] += 1
+            }
+            if article.isStarred { smartCounts[.starred, default: 0] += 1 }
+            if article.isLater { smartCounts[.later, default: 0] += 1 }
+            if calendar.isDateInToday(article.publishedAt) { smartCounts[.today, default: 0] += 1 }
+            if Self.matchesVisibleFilter(
+                article,
+                selection: selection,
+                searchText: searchText,
+                articlesByFeed: articlesByFeed,
+                feedsByFolder: feedsByFolder,
+                folders: folders
+            ) {
+                let visibleIndex = Self.insertionIndex(for: article, in: visibleArticles)
+                visibleArticles.insert(article, at: visibleIndex)
+                insertedVisible = true
+            }
+        }
+        smartCounts[.all] = articles.count
+        rebuildArticleIndex()
+        if insertedVisible {
+            listStabilityToken &+= 1
+        }
+    }
+
+    private func rebuildArticleIndex() {
+        var indexMap: [UUID: Int] = [:]
+        indexMap.reserveCapacity(articles.count)
+        for (offset, article) in articles.enumerated() {
+            indexMap[article.id] = offset
+        }
+        articleIndex = indexMap
+    }
+
+    private func addUnread(_ delta: Int, toFolderOfFeed feedID: UUID) {
+        guard delta != 0, var folderID = feedsByID[feedID]?.folderID else { return }
+        var seen: Set<UUID> = []
+        while seen.insert(folderID).inserted {
+            unreadByFolder[folderID, default: 0] = max(0, (unreadByFolder[folderID] ?? 0) + delta)
+            guard let parent = folder(for: folderID)?.parentID else { break }
+            folderID = parent
+        }
+    }
+
+    private static func insertionIndex(for article: Article, in list: [Article]) -> Int {
+        list.firstIndex { item in
+            if article.publishedAt != item.publishedAt {
+                return article.publishedAt > item.publishedAt
+            }
+            return true
+        } ?? list.count
+    }
+
+    private static func matchesVisibleFilter(
+        _ article: Article,
+        selection: SidebarItem,
+        searchText: String,
+        articlesByFeed: [UUID: [Article]],
+        feedsByFolder: [UUID: [Feed]],
+        folders: [Folder]
+    ) -> Bool {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty, !article.searchableText.localizedCaseInsensitiveContains(query) {
+            return false
+        }
+        switch selection {
+        case .smart(.all):
+            return true
+        case .smart(.today):
+            return Calendar.current.isDateInToday(article.publishedAt)
+        case .smart(.unread):
+            return article.isUnread
+        case .smart(.starred):
+            return article.isStarred
+        case .smart(.later):
+            return article.isLater
+        case .smart(.videos), .smart(.notes):
+            return false
+        case .folder(let folderID):
+            let tree = folderTreeIDs(folderID, folders: folders)
+            let feedIDs = Set(tree.flatMap { feedsByFolder[$0] ?? [] }.map(\.id))
+            return feedIDs.contains(article.feedID)
+        case .feed(let feedID):
+            return article.feedID == feedID
+        }
+    }
+
+    func calendarDayDidChange() {
+        calendarDay = Calendar.current.startOfDay(for: Date())
+        var today = 0
+        let calendar = Calendar.current
+        for article in articles where calendar.isDateInToday(article.publishedAt) {
+            today += 1
+        }
+        smartCounts[.today] = today
+        if case .smart(.today) = selection {
+            rebuildVisible()
+        }
     }
 
     private func reloadFromStore() {

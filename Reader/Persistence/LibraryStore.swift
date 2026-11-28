@@ -94,14 +94,16 @@ final class LibraryStore: Sendable {
         }
     }
 
-    func upsert(feed: Feed, parsed: ParsedFeed) -> Int {
-        var newCount = 0
+    func upsert(feed: Feed, parsed: ParsedFeed, etag: String? = nil, lastModified: String? = nil) -> [UUID] {
+        var newIDs: [UUID] = []
         try? database.write { db in
             sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil)
             let now = Date().timeIntervalSince1970
             do {
                 let feedSQL = """
-                UPDATE feeds SET last_refreshed_at=?, last_error=NULL, site_url=COALESCE(NULLIF(site_url, ''), ?), updated_at=?
+                UPDATE feeds
+                SET last_refreshed_at=?, last_error=NULL, site_url=COALESCE(NULLIF(site_url, ''), ?),
+                    updated_at=?, etag=?, last_modified=?, refresh_failures=0, refresh_failed_at=NULL
                 WHERE id=?
                 """
                 let feedStatement = try SQL.prepare(db, feedSQL)
@@ -109,7 +111,9 @@ final class LibraryStore: Sendable {
                 SQL.bind(feedStatement, 1, now)
                 SQL.bind(feedStatement, 2, parsed.siteURL ?? feed.siteURL)
                 SQL.bind(feedStatement, 3, now)
-                SQL.bind(feedStatement, 4, feed.id.uuidString)
+                SQL.bind(feedStatement, 4, etag)
+                SQL.bind(feedStatement, 5, lastModified)
+                SQL.bind(feedStatement, 6, feed.id.uuidString)
                 sqlite3_step(feedStatement)
 
                 if let iconURL = parsed.iconURL?.trimmingCharacters(in: .whitespacesAndNewlines), !iconURL.isEmpty {
@@ -152,11 +156,11 @@ final class LibraryStore: Sendable {
                     SQL.bind(statement, 8, item.excerpt)
                     SQL.bind(statement, 9, now)
                     SQL.bind(statement, 10, now)
-                    let changesBefore = sqlite3_total_changes(db)
+                    let existed = Self.articleExists(db, feedID: feed.id, uniqueKey: key)
                     sqlite3_step(statement)
                     sqlite3_finalize(statement)
-                    if sqlite3_total_changes(db) - changesBefore == 1 {
-                        newCount += 1
+                    if !existed {
+                        newIDs.append(articleID)
                     }
                     let base = URL(string: item.url) ?? URL(string: parsed.siteURL ?? "") ?? URL(string: feed.siteURL) ?? URL(string: feed.feedURL)
                     try Self.writeArticleContent(
@@ -174,19 +178,84 @@ final class LibraryStore: Sendable {
                 sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
             }
         }
-        return newCount
+        return newIDs
+    }
+
+    func markFeedNotModified(_ feed: Feed, etag: String?, lastModified: String?) {
+        try? database.write { db in
+            let now = Date().timeIntervalSince1970
+            let sql = """
+            UPDATE feeds
+            SET last_refreshed_at=?, last_error=NULL, updated_at=?,
+                etag=COALESCE(?, etag), last_modified=COALESCE(?, last_modified),
+                refresh_failures=0, refresh_failed_at=NULL
+            WHERE id=?
+            """
+            let statement = try SQL.prepare(db, sql)
+            defer { sqlite3_finalize(statement) }
+            SQL.bind(statement, 1, now)
+            SQL.bind(statement, 2, now)
+            SQL.bind(statement, 3, etag)
+            SQL.bind(statement, 4, lastModified)
+            SQL.bind(statement, 5, feed.id.uuidString)
+            sqlite3_step(statement)
+        }
     }
 
     func markFeed(_ feed: Feed, error: String) {
         try? database.write { db in
-            let sql = "UPDATE feeds SET last_error=?, updated_at=? WHERE id=?"
+            let now = Date().timeIntervalSince1970
+            let sql = """
+            UPDATE feeds
+            SET last_error=?, updated_at=?, refresh_failures=refresh_failures+1, refresh_failed_at=?
+            WHERE id=?
+            """
             let statement = try SQL.prepare(db, sql)
             defer { sqlite3_finalize(statement) }
             SQL.bind(statement, 1, error)
-            SQL.bind(statement, 2, Date().timeIntervalSince1970)
-            SQL.bind(statement, 3, feed.id.uuidString)
+            SQL.bind(statement, 2, now)
+            SQL.bind(statement, 3, now)
+            SQL.bind(statement, 4, feed.id.uuidString)
             sqlite3_step(statement)
         }
+    }
+
+    private static func articleExists(_ db: OpaquePointer, feedID: UUID, uniqueKey: String) -> Bool {
+        guard let statement = try? SQL.prepare(db, "SELECT 1 FROM articles WHERE feed_id=? AND unique_key=? LIMIT 1") else {
+            return false
+        }
+        defer { sqlite3_finalize(statement) }
+        SQL.bind(statement, 1, feedID.uuidString)
+        SQL.bind(statement, 2, uniqueKey)
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
+
+    func loadArticles(ids: [UUID]) -> [Article] {
+        let unique = Array(Set(ids))
+        guard !unique.isEmpty else { return [] }
+        return (try? database.read { db in
+            let placeholders = Array(repeating: "?", count: unique.count).joined(separator: ",")
+            let sql = """
+            SELECT a.id, a.feed_id, a.title, a.author, a.url, a.published_at, a.excerpt, a.is_unread, a.is_starred, a.is_later,
+                   c.content_status, a.tags
+            FROM articles a
+            LEFT JOIN article_contents c ON c.article_id = a.id
+            WHERE a.id IN (\(placeholders))
+            ORDER BY a.published_at DESC, a.created_at DESC
+            """
+            let statement = try SQL.prepare(db, sql)
+            defer { sqlite3_finalize(statement) }
+            for (index, id) in unique.enumerated() {
+                SQL.bind(statement, Int32(index + 1), id.uuidString)
+            }
+            var rows: [Article] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                if let article = Self.article(from: statement) {
+                    rows.append(article)
+                }
+            }
+            return rows
+        }) ?? []
     }
 
     func updateReadingState(id: UUID, isUnread: Bool? = nil, isStarred: Bool? = nil, isLater: Bool? = nil) {
@@ -251,10 +320,32 @@ final class LibraryStore: Sendable {
         }
         guard let row else { return ArticleBodyRecord.empty }
         var blocks = ArticleBlockCodec.decode(row.json)
-        if blocks.isEmpty, let html = row.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let parsed = HTMLContent.blocks(from: html, baseURL: row.url)
-            if !parsed.isEmpty {
-                blocks = parsed
+        var healedBlocks = false
+        if let html = row.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let storedImages = HTMLContent.imageCount(in: blocks)
+            let htmlHasImages = html.range(of: "<img", options: .caseInsensitive) != nil
+            let needsCleanup = HTMLContent.storedBlocksNeedImageCleanup(blocks)
+            if blocks.isEmpty || (htmlHasImages && storedImages == 0) || needsCleanup {
+                let parsed = HTMLContent.blocks(from: html, baseURL: row.url)
+                if HTMLContent.shouldReplaceStoredBlocks(stored: blocks, parsed: parsed) {
+                    blocks = parsed
+                    healedBlocks = true
+                }
+            }
+        }
+        if healedBlocks, let html = row.html {
+            let persistBlocks = blocks
+            let status = ArticleBodyStatus(rawValue: row.status) ?? .unknown
+            let source = ArticleContentSource(rawValue: row.source) ?? .rss
+            try? database.write { db in
+                try Self.updateStoredBlocks(
+                    db,
+                    articleID: articleID,
+                    blocks: persistBlocks,
+                    html: html,
+                    status: status,
+                    source: source
+                )
             }
         }
         return ArticleBodyRecord(
@@ -354,7 +445,8 @@ final class LibraryStore: Sendable {
         try database.read { db in
             let sql = """
             SELECT id, folder_id, title, feed_url, site_url, monogram, color_red, color_green, color_blue,
-                   last_refreshed_at, last_error, sort_index, unsubscribed
+                   last_refreshed_at, last_error, sort_index, unsubscribed, etag, last_modified,
+                   refresh_failures, refresh_failed_at
             FROM feeds
             ORDER BY sort_index, title
             """
@@ -380,6 +472,10 @@ final class LibraryStore: Sendable {
                         colorBlue: SQL.double(statement, 8) ?? 0.3,
                         lastRefreshedAt: refreshed,
                         lastError: SQL.string(statement, 10),
+                        etag: SQL.string(statement, 13),
+                        lastModified: SQL.string(statement, 14),
+                        refreshFailures: SQL.int(statement, 15),
+                        refreshFailedAt: SQL.double(statement, 16).map { Date(timeIntervalSince1970: $0) },
                         sortIndex: SQL.int(statement, 11),
                         unsubscribed: SQL.int(statement, 12) != 0
                     )
@@ -389,7 +485,30 @@ final class LibraryStore: Sendable {
         }
     }
 
+    private static func article(from statement: OpaquePointer) -> Article? {
+        guard let id = SQL.string(statement, 0).flatMap(UUID.init(uuidString:)),
+              let feedID = SQL.string(statement, 1).flatMap(UUID.init(uuidString:)),
+              let title = SQL.string(statement, 2) else { return nil }
+        let published = SQL.double(statement, 5).map { Date(timeIntervalSince1970: $0) } ?? .distantPast
+        return Article(
+            id: id,
+            feedID: feedID,
+            title: title,
+            author: SQL.string(statement, 3) ?? "",
+            publishedAt: published,
+            url: SQL.string(statement, 4) ?? "",
+            excerpt: SQL.string(statement, 6) ?? "",
+            blocks: [],
+            isUnread: SQL.int(statement, 7) != 0,
+            isStarred: SQL.int(statement, 8) != 0,
+            isLater: SQL.int(statement, 9) != 0,
+            bodyStatus: ArticleBodyStatus(rawValue: SQL.string(statement, 10) ?? "") ?? .unknown,
+            tags: decodeTags(SQL.string(statement, 11))
+        )
+    }
+
     private func loadArticles() throws -> [Article] {
+
         try database.read { db in
             let sql = """
             SELECT a.id, a.feed_id, a.title, a.author, a.url, a.published_at, a.excerpt, a.is_unread, a.is_starred, a.is_later,
@@ -402,27 +521,9 @@ final class LibraryStore: Sendable {
             defer { sqlite3_finalize(statement) }
             var rows: [Article] = []
             while sqlite3_step(statement) == SQLITE_ROW {
-                guard let id = SQL.string(statement, 0).flatMap(UUID.init(uuidString:)),
-                      let feedID = SQL.string(statement, 1).flatMap(UUID.init(uuidString:)),
-                      let title = SQL.string(statement, 2) else { continue }
-                let published = SQL.double(statement, 5).map { Date(timeIntervalSince1970: $0) } ?? .distantPast
-                rows.append(
-                    Article(
-                        id: id,
-                        feedID: feedID,
-                        title: title,
-                        author: SQL.string(statement, 3) ?? "",
-                        publishedAt: published,
-                        url: SQL.string(statement, 4) ?? "",
-                        excerpt: SQL.string(statement, 6) ?? "",
-                        blocks: [],
-                        isUnread: SQL.int(statement, 7) != 0,
-                        isStarred: SQL.int(statement, 8) != 0,
-                        isLater: SQL.int(statement, 9) != 0,
-                        bodyStatus: ArticleBodyStatus(rawValue: SQL.string(statement, 10) ?? "") ?? .unknown,
-                        tags: Self.decodeTags(SQL.string(statement, 11))
-                    )
-                )
+                if let article = Self.article(from: statement) {
+                    rows.append(article)
+                }
             }
             return rows
         }
@@ -1181,6 +1282,30 @@ extension LibraryStore {
         guard let data = try? JSONSerialization.data(withJSONObject: values),
               let text = String(data: data, encoding: .utf8) else { return values.joined(separator: ",") }
         return text
+    }
+
+    fileprivate static func updateStoredBlocks(
+        _ db: OpaquePointer,
+        articleID: UUID,
+        blocks: [ArticleBlock],
+        html: String,
+        status: ArticleBodyStatus,
+        source: ArticleContentSource
+    ) throws {
+        let sql = """
+        UPDATE article_contents
+        SET plain_text=?, body_json=?, content_html=?, content_status=?, content_source=?
+        WHERE article_id=?
+        """
+        let statement = try SQL.prepare(db, sql)
+        defer { sqlite3_finalize(statement) }
+        SQL.bind(statement, 1, HTMLContent.plainText(from: blocks))
+        SQL.bind(statement, 2, ArticleBlockCodec.encode(blocks))
+        SQL.bind(statement, 3, html)
+        SQL.bind(statement, 4, status.rawValue)
+        SQL.bind(statement, 5, source.rawValue)
+        SQL.bind(statement, 6, articleID.uuidString)
+        sqlite3_step(statement)
     }
 
     fileprivate static func writeArticleContent(

@@ -28,6 +28,7 @@ struct ReaderApp: App {
                     VideoLayoutExercise.runIfNeeded(appState: appState)
                     PlayerIntegrityExercise.runIfNeeded()
                     VideoModuleExercise.runIfNeeded(appState: appState)
+                    FeedRefreshExercise.runIfNeeded(appState: appState)
                     LaunchScreenshot.captureIfRequested(appState: appState, scheme: resolvedScheme)
                 }
         }
@@ -39,6 +40,7 @@ struct ReaderApp: App {
 
         Settings {
             SettingsView()
+                .environment(appState)
         }
     }
 
@@ -465,11 +467,9 @@ private struct SnapshotArticleList: View {
                                 article: article,
                                 feed: appState.feed(for: article.feedID),
                                 isSelected: article.id == appState.selectedArticleID,
-                                showExcerpt: (ArticleListDisplayMode(rawValue: displayModeRaw) ?? .compact).showsExcerpt,
+                                layout: (ArticleListDisplayMode(rawValue: displayModeRaw) ?? .compact).layout,
                                 showsSeparator: true
                             )
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, ReaderTheme.listRowVerticalPadding)
                             .background {
                                 if article.id == appState.selectedArticleID {
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
