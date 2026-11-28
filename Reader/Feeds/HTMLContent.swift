@@ -108,18 +108,94 @@ enum HTMLContent {
     }
 
     static func looksLikeChromeText(_ text: String) -> Bool {
-        let tokens = ["隐藏勋章", "隐藏头衔", "成长值", "条回复", "发表回复", "leave a reply", "add a comment"]
+        let tokens = [
+            "隐藏勋章", "隐藏头衔", "成长值", "条回复", "发表回复",
+            "leave a reply", "add a comment", "post a comment", "leave a comment",
+            "欢迎留言一起参与讨论", "跳转微信打开", "扫码关注", "关注公众号",
+            "转载请注明"
+        ]
         let lower = text.lowercased()
         return tokens.contains { lower.contains($0.lowercased()) }
+    }
+
+    static func looksLikeNavigationStub(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 16 else { return false }
+        let tokens = ["返回", "首页", "上一页", "下一页", "上一篇", "下一篇", "目录", "分享", "收藏", "关注我们", "回到顶部", "展开全文", "阅读原文", "查看更多", "精选", "来源", "发布时间", "查看原推", "在 X 查看原推"]
+        if tokens.contains(trimmed) { return true }
+        return trimmed.range(of: #"^\d+\s*(分钟前|小时前|天前)$"#, options: .regularExpression) != nil
+    }
+
+    static func looksLikeChromeElement(name: String, attributes: [String: String]) -> Bool {
+        if ["nav", "header", "footer", "button", "form"].contains(name) { return true }
+        if (attributes["role"] ?? "").lowercased() == "navigation" { return true }
+        let hay = ((attributes["class"] ?? "") + " " + (attributes["id"] ?? "")).lowercased()
+        guard !hay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let hints = [
+            "advert", "adsbox", "ad-slot", "adslot", "ad-container", "sponsored",
+            "related-posts", "relatedposts", "recommend-wrap", "qrcode",
+            "breadcrumb", "share-box", "social-share", "sharebar", "site-header",
+            "site-footer", "cookie-banner", "footer-bar", "post-nav", "postnav",
+            "article-nav", "weixin-open"
+        ]
+        return hints.contains { hay.contains($0) }
+    }
+
+    static func shouldDropAsBodyResidue(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return looksLikeChromeText(trimmed)
+            || looksLikeMediaFilenameStub(trimmed)
+            || isGenericImageLabel(trimmed)
+            || looksLikeNavigationStub(trimmed)
+    }
+
+    static func droppingLeadingExcerpt(_ blocks: [ArticleBlock], excerpt: String) -> [ArticleBlock] {
+        let needle = normalizeForExcerptCompare(excerpt)
+        guard !needle.isEmpty else { return blocks }
+        var result = blocks
+        while let first = result.first {
+            let text: String?
+            switch first.kind {
+            case .paragraph(let rich), .quote(let rich), .heading(let rich), .callout(_, let rich):
+                text = rich.text
+            default:
+                return result
+            }
+            let value = normalizeForExcerptCompare(text ?? "")
+            if value.isEmpty {
+                result.removeFirst()
+                continue
+            }
+            if isLeadDuplicate(value, excerpt: needle) {
+                result.removeFirst()
+            }
+            return result
+        }
+        return result
+    }
+
+    private static func normalizeForExcerptCompare(_ text: String) -> String {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasSuffix("...") { value = String(value.dropLast(3)) }
+        if value.hasSuffix("…") { value.removeLast() }
+        return strippingGenericImageLabels(value)
+            .replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+    }
+
+    private static func isLeadDuplicate(_ text: String, excerpt: String) -> Bool {
+        if text == excerpt { return true }
+        if excerpt.hasPrefix(text), text.count >= 20 { return true }
+        if text.hasPrefix(excerpt), excerpt.count >= 20 { return true }
+        return false
     }
 
     static func looksLikeMediaFilenameStub(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let pattern = #"^(?i)((image|img|photo|pic|untitled|file)[-_]?\d*\.(jpg|jpeg|png|gif|webp|avif|svg|bmp))(\b|\s|$)"#
+        let pattern = #"^(?i)[\w.-]+\.(jpg|jpeg|png|gif|webp|avif|svg|bmp)(\s+[\w.-]+\.(jpg|jpeg|png|gif|webp|avif|svg|bmp))*$"#
         return trimmed.range(of: pattern, options: .regularExpression) != nil
     }
-
 
     /// 通用文件名或占位 alt（如 image、picture.png），不应进入简介、正文或图说。
     static func isGenericImageLabel(_ text: String) -> Bool {
@@ -145,6 +221,11 @@ enum HTMLContent {
         let pattern = #"(?i)(?<![A-Za-z0-9])(?:image|img|images|photo|picture|pic|untitled|file|attachment)(?:[-_]?\d*)?(?:\.(?:jpg|jpeg|png|gif|webp|avif|svg|bmp))?(?![A-Za-z0-9])"#
         var value = text
         if let regex = try? NSRegularExpression(pattern: pattern) {
+            let range = NSRange(value.startIndex..., in: value)
+            value = regex.stringByReplacingMatches(in: value, options: [], range: range, withTemplate: " ")
+        }
+        let filename = #"(?i)(?<![A-Za-z0-9])[\w.-]+\.(?:jpg|jpeg|png|gif|webp|avif|svg|bmp)(?![A-Za-z0-9])"#
+        if let regex = try? NSRegularExpression(pattern: filename) {
             let range = NSRange(value.startIndex..., in: value)
             value = regex.stringByReplacingMatches(in: value, options: [], range: range, withTemplate: " ")
         }
@@ -176,10 +257,37 @@ enum HTMLContent {
         }
     }
 
+    static func storedBlocksNeedTextCleanup(_ blocks: [ArticleBlock]) -> Bool {
+        blocks.contains { block in
+            switch block.kind {
+            case .paragraph(let rich), .heading(let rich), .quote(let rich), .callout(_, let rich):
+                return shouldDropAsBodyResidue(rich.text)
+            default:
+                return false
+            }
+        }
+    }
+
+    static func storedBlocksNeedCleanup(_ blocks: [ArticleBlock]) -> Bool {
+        storedBlocksNeedImageCleanup(blocks) || storedBlocksNeedTextCleanup(blocks)
+    }
+
+    static func strippingBodyResidue(_ blocks: [ArticleBlock]) -> [ArticleBlock] {
+        blocks.filter { block in
+            switch block.kind {
+            case .paragraph(let rich), .heading(let rich), .quote(let rich), .callout(_, let rich):
+                return !shouldDropAsBodyResidue(rich.text)
+            default:
+                return true
+            }
+        }
+    }
+
     static func shouldReplaceStoredBlocks(stored: [ArticleBlock], parsed: [ArticleBlock]) -> Bool {
         if stored.isEmpty, !parsed.isEmpty { return true }
         if imageCount(in: parsed) > imageCount(in: stored) { return true }
         if storedBlocksNeedImageCleanup(stored), !storedBlocksNeedImageCleanup(parsed) { return true }
+        if storedBlocksNeedTextCleanup(stored), !storedBlocksNeedTextCleanup(parsed), hasDisplayableBody(parsed) { return true }
         return false
     }
 
@@ -286,7 +394,12 @@ enum HTMLContent {
                 let value = run.kind == .code ? run.text : collapseParagraph(run.text)
                 return ArticleTextRun(kind: run.kind, text: value)
             }.filter { !$0.text.isEmpty })
-            if rich.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, rich.runs.isEmpty {
+            let flushed = rich.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if flushed.isEmpty, rich.runs.isEmpty {
+                current = ""
+                return
+            }
+            if shouldDropAsBodyResidue(flushed) {
                 current = ""
                 return
             }
@@ -326,6 +439,12 @@ enum HTMLContent {
                 if let parsed = readTag(html, from: index) {
                     let name = parsed.name
                     let isClose = parsed.isClose
+                    if !isClose, looksLikeChromeElement(name: name, attributes: parsed.attributes), let close = findClose(html, from: parsed.end, name: name) {
+                        flushParagraph()
+                        flushBullets()
+                        index = close
+                        continue
+                    }
                     if let title = parsed.attributes["data-tab-title"], !isClose, !title.isEmpty {
                         flushParagraph()
                         flushBullets()
@@ -1291,6 +1410,26 @@ enum HTMLContent {
         let cleaned = strippingGenericImageLabels("我靠我本来看到有个 ChatGPT Team 5 席位试用 image 点开看到没 PayPal 了")
         if cleaned.contains("image") {
             failures.append("strippingGenericImageLabels failed: \(cleaned)")
+        }
+        let chrome = "<nav><a>首页</a></nav><div class=\"social-share\">分享</div><p>真正的正文</p><p>image.png</p><p>返回</p><p>欢迎留言一起参与讨论~</p>"
+        let chromeText = plainText(from: blocks(from: chrome))
+        if chromeText.contains("首页") || chromeText.contains("分享") || chromeText.contains("返回") || chromeText.contains("欢迎留言") || chromeText.contains("image.png") {
+            failures.append("chrome/filename leaked: \(chromeText)")
+        }
+        if !chromeText.contains("真正的正文") {
+            failures.append("real body dropped: \(chromeText)")
+        }
+        let lead = droppingLeadingExcerpt(
+            [
+                ArticleBlock(id: UUID(), kind: .paragraph(.plain("这是简介原文，用来核对重复"))),
+                ArticleBlock(id: UUID(), kind: .paragraph(.plain("这是正文第二段")))
+            ],
+            excerpt: "这是简介原文，用来核对重复"
+        )
+        if lead.count != 1 {
+            failures.append("leading excerpt should be dropped, got \(lead.count)")
+        } else if plainText(from: lead) != "这是正文第二段" {
+            failures.append("wrong block kept after excerpt drop: \(plainText(from: lead))")
         }
         return failures
     }

@@ -515,10 +515,11 @@ struct ReadingTypography: Equatable {
 
     var imageParagraphStyle: NSParagraphStyle {
         // 正文段落会锁定 min/maxLineHeight；图片行必须放开，否则附件高度被压成正文字高，只露出一条而被裁切。
+        // 连续图片只靠段前 12–16 点间距，不再叠加段后间距。
         paragraphStyle(
             font: bodyNSFont,
             cssLineHeight: 1,
-            paragraphSpacing: 6,
+            paragraphSpacing: 0,
             indent: 0,
             alignment: .center,
             paragraphSpacingBefore: imageBlockSpacing,
@@ -750,6 +751,25 @@ enum AppearancePreference: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 「今天」等日历判断一律用洛杉矶时区，不随系统时区漂移。
+enum ReaderCalendar {
+    static let timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+
+    static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    static func startOfDay(for date: Date = Date()) -> Date {
+        calendar.startOfDay(for: date)
+    }
+
+    static func isPublishedToday(_ date: Date, now: Date = Date()) -> Bool {
+        calendar.isDate(date, inSameDayAs: now)
+    }
+}
+
 enum DisplayDate {
     private static let locale = Locale(identifier: "zh_CN")
 
@@ -757,9 +777,10 @@ enum DisplayDate {
         if date.timeIntervalSince1970 < 1 {
             return "日期未知"
         }
-        let calendar = Calendar.current
+        let calendar = ReaderCalendar.calendar
         let formatter = DateFormatter()
         formatter.locale = locale
+        formatter.timeZone = ReaderCalendar.timeZone
         if calendar.isDate(date, inSameDayAs: now) {
             formatter.dateFormat = "今天 HH:mm"
         } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
@@ -780,6 +801,7 @@ enum DisplayDate {
         }
         let formatter = DateFormatter()
         formatter.locale = locale
+        formatter.timeZone = ReaderCalendar.timeZone
         formatter.dateFormat = "yyyy年M月d日 HH:mm"
         return formatter.string(from: date)
     }

@@ -939,7 +939,7 @@ struct WindowTitleSync: NSViewRepresentable {
     }
 }
 
-/// 同步窗口标题，并把窗口限制在当前屏幕的 visibleFrame 内（不含菜单栏和程序坞）。
+/// 同步窗口标题。不在移动过程中改写窗口位置，以免把拖出屏幕的窗口弹回。
 final class WindowChromeView: NSView {
     var representedTitle: String = ""
     var representedSubtitle: String = ""
@@ -965,7 +965,6 @@ final class WindowChromeView: NSView {
         if window.titleVisibility != visibility {
             window.titleVisibility = visibility
         }
-        WindowPlacement.fit(window)
     }
 
     private func startObserving() {
@@ -973,17 +972,15 @@ final class WindowChromeView: NSView {
         stopObserving()
         observedWindow = window
         let center = NotificationCenter.default
-        let names: [Notification.Name] = [
-            NSWindow.didMoveNotification,
-            NSWindow.didResizeNotification,
-            NSWindow.didEndLiveResizeNotification,
-            NSApplication.didChangeScreenParametersNotification
-        ]
-        observers = names.map { name in
-            center.addObserver(forName: name, object: name == NSApplication.didChangeScreenParametersNotification ? nil : window, queue: .main) { [weak self] _ in
-                self?.applyChrome()
+        // 只在尺寸变化结束时检查最小/最大尺寸，不监听 didMove，也不在拖动中 setFrame。
+        observers = [
+            center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak window] _ in
+                if let window { WindowPlacement.constrainSizeIfNeeded(window) }
+            },
+            center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak window] _ in
+                if let window { WindowPlacement.constrainSizeIfNeeded(window) }
             }
-        }
+        ]
     }
 
     private func stopObserving() {
@@ -999,53 +996,22 @@ final class WindowChromeView: NSView {
 }
 
 enum WindowPlacement {
-    nonisolated(unsafe) private static var didLog = false
-
-    /// 只用 AppKit 的 visibleFrame（左下原点）把窗口夹在菜单栏下方、程序坞内侧。
-    static func fit(_ window: NSWindow) {
+    /// 只约束窗口尺寸，不改原点。允许窗口部分移出屏幕，保持系统原生拖动。
+    static func constrainSizeIfNeeded(_ window: NSWindow) {
         guard let screen = window.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
         var frame = window.frame
         let minSize = window.minSize
-        frame.size.width = min(max(frame.width, min(minSize.width, visible.width)), visible.width)
-        frame.size.height = min(max(frame.height, min(minSize.height, visible.height)), visible.height)
-        frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
-        frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
-        if !framesEqual(frame, window.frame) {
-            window.setFrame(frame, display: true)
-        }
-        logIfNeeded(window: window, screen: screen, visible: visible, fitted: window.frame)
+        let width = min(max(frame.width, min(minSize.width, visible.width)), visible.width)
+        let height = min(max(frame.height, min(minSize.height, visible.height)), visible.height)
+        if abs(width - frame.width) < 0.5, abs(height - frame.height) < 0.5 { return }
+        frame.size = NSSize(width: width, height: height)
+        window.setFrame(frame, display: true)
     }
 
-    private static func logIfNeeded(window: NSWindow, screen: NSScreen, visible: NSRect, fitted: NSRect) {
-        let payload: [String: Any] = [
-            "screenFrame": NSStringFromRect(screen.frame),
-            "visibleFrame": NSStringFromRect(visible),
-            "windowFrame": NSStringFromRect(fitted),
-            "gapAboveDock": fitted.minY - visible.minY,
-            "gapBelowMenu": visible.maxY - fitted.maxY,
-            "gapLeftOfVisible": fitted.minX - visible.minX,
-            "fitsVisible": NSContainsRect(visible, fitted)
-        ]
-        UserDefaults.standard.set(payload, forKey: "lastWindowPlacement")
-        guard !didLog else { return }
-        didLog = true
-        let line = [
-            "WindowPlacement AppKit",
-            "screen=\(NSStringFromRect(screen.frame))",
-            "visible=\(NSStringFromRect(visible))",
-            "window=\(NSStringFromRect(fitted))",
-            "gapAboveDock=\(fitted.minY - visible.minY)",
-            "gapBelowMenu=\(visible.maxY - fitted.maxY)",
-            "fits=\(NSContainsRect(visible, fitted))"
-        ].joined(separator: " ")
-        FileHandle.standardError.write(Data((line + "\n").utf8))
+    /// 兼容旧练习入口：同样只约束尺寸，不回弹位置。
+    static func fit(_ window: NSWindow) {
+        constrainSizeIfNeeded(window)
     }
 
-    private static func framesEqual(_ a: NSRect, _ b: NSRect) -> Bool {
-        abs(a.origin.x - b.origin.x) < 0.5
-            && abs(a.origin.y - b.origin.y) < 0.5
-            && abs(a.width - b.width) < 0.5
-            && abs(a.height - b.height) < 0.5
-    }
 }

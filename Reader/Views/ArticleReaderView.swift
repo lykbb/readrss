@@ -70,6 +70,8 @@ struct ArticleReaderView: View {
             .onChange(of: article.id) { _, _ in
                 originalSession.leave()
                 isShowingOriginal = false
+                previewImage = nil
+                previewCaption = ""
             }
             .onAppear { OriginalPageExercise.runIfNeeded(appState: appState) }
         } else {
@@ -139,7 +141,7 @@ struct ArticleReaderView: View {
 
                 ArticleStructuredBody(
                     typography: typography,
-                    blocks: article.blocks,
+                    blocks: HTMLContent.strippingBodyResidue(excerpt == nil ? article.blocks : HTMLContent.droppingLeadingExcerpt(article.blocks, excerpt: article.excerpt)),
                     referer: article.url,
                     onPreviewImage: { image, caption in
                         previewImage = image
@@ -153,7 +155,7 @@ struct ArticleReaderView: View {
             .padding(.bottom, 56)
             .frame(maxWidth: .infinity, alignment: .top)
         }
-        .background(ReadingScrollPreserver(token: typography.identity).allowsHitTesting(false))
+        .background(ReadingScrollPreserver(token: typography.identity, resetKey: article.id.uuidString).allowsHitTesting(false))
     }
 
     @ViewBuilder
@@ -513,7 +515,8 @@ final class FittingTextView: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         let changed = abs(bounds.width - newSize.width) > 0.5
         super.setFrameSize(newSize)
-        textContainer?.containerSize = NSSize(width: max(newSize.width, 1), height: .greatestFiniteMagnitude)
+        let column = ArticleImageMetrics.sanitizedColumnWidth(newSize.width)
+        textContainer?.containerSize = NSSize(width: column, height: .greatestFiniteMagnitude)
         if changed {
             invalidateIntrinsicContentSize()
         }
@@ -645,10 +648,24 @@ enum ArticleBodyRenderer {
 
 /// 正文图片统一尺寸：按真实像素比适配栏宽，不放大、不裁切、不使用固定高度或宽度上限补丁。
 enum ArticleImageMetrics {
+    /// 栏宽一律按点计算。若误把 2× 像素宽当成点宽，图片会被放得过大并留下大片空白。
+    static func sanitizedColumnWidth(_ raw: CGFloat) -> CGFloat {
+        var width = max(raw, 1)
+        let cap = ReaderTheme.readerMaxWidth
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        if scale > 1, width > cap + 0.5 {
+            let points = width / scale
+            if points >= 240, points <= cap + 8 {
+                width = points
+            }
+        }
+        return min(max(width, 1), cap)
+    }
+
     static func fitted(pixelSize: NSSize, columnWidth: CGFloat) -> NSSize {
         let pixelWidth = max(pixelSize.width, 1)
         let pixelHeight = max(pixelSize.height, 1)
-        let column = max(columnWidth, 1)
+        let column = sanitizedColumnWidth(columnWidth)
         let drawWidth = min(pixelWidth, column)
         let drawHeight = drawWidth * (pixelHeight / pixelWidth)
         return NSSize(width: ceil(drawWidth), height: ceil(drawHeight))
@@ -705,6 +722,101 @@ enum ArticleImageMetrics {
             hints: [.interpolation: NSImageInterpolation.high]
         )
     }
+
+    /// 附件 cellFrame 必须用行框局部坐标。用容器 y 会把文中位置加进行高，图越靠后空白越大。
+    static func selfCheck() -> [String] {
+        var failures: [String] = []
+        let column: CGFloat = 760
+        let imageSize = NSSize(width: 499, height: 267)
+        let font = NSFont.systemFont(ofSize: 15)
+        let body = NSMutableParagraphStyle()
+        body.minimumLineHeight = 22.5
+        body.maximumLineHeight = 22.5
+        body.paragraphSpacing = 12
+        body.lineBreakMode = .byWordWrapping
+        let imageStyle = NSMutableParagraphStyle()
+        imageStyle.minimumLineHeight = 0
+        imageStyle.maximumLineHeight = 0
+        imageStyle.paragraphSpacing = 0
+        imageStyle.paragraphSpacingBefore = 14
+        imageStyle.alignment = .center
+        imageStyle.lineBreakMode = .byWordWrapping
+
+        final class ProbeCell: NSTextAttachmentCell {
+            let display: NSSize
+            init(display: NSSize) {
+                self.display = display
+                super.init()
+            }
+            required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+            override func cellSize() -> NSSize { display }
+            override func cellFrame(for textContainer: NSTextContainer, proposedLineFragment lineFrag: NSRect, glyphPosition position: NSPoint, characterIndex charIndex: Int) -> NSRect {
+                let maxWidth = ArticleImageMetrics.sanitizedColumnWidth(lineFrag.width)
+                let x = max(0, (maxWidth - display.width) / 2)
+                return NSRect(x: x, y: 0, width: display.width, height: display.height)
+            }
+            override func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {}
+        }
+
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = false
+        let container = NSTextContainer(size: NSSize(width: column, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layoutManager)
+        layoutManager.addTextContainer(container)
+
+        var preceding = ""
+        for index in 1...8 {
+            preceding += "前置段落 \(index)，用来把图片推到正文更靠后的位置，验证行高不会随文中位置膨胀。\n"
+        }
+        storage.append(NSAttributedString(string: preceding, attributes: [
+            .font: font,
+            .paragraphStyle: body
+        ]))
+        let attachment = NSTextAttachment()
+        attachment.attachmentCell = ProbeCell(display: imageSize)
+        let imageString = NSMutableAttributedString(attachment: attachment)
+        imageString.addAttributes([
+            .font: font,
+            .paragraphStyle: imageStyle
+        ], range: NSRange(location: 0, length: imageString.length))
+        storage.append(imageString)
+        storage.append(NSAttributedString(string: "\n", attributes: [
+            .font: font,
+            .paragraphStyle: imageStyle
+        ]))
+        storage.append(NSAttributedString(string: "后接段落\n", attributes: [
+            .font: font,
+            .paragraphStyle: body
+        ]))
+        layoutManager.ensureLayout(for: container)
+
+        var imageLine: NSRect?
+        var glyphIndex = 0
+        while glyphIndex < layoutManager.numberOfGlyphs {
+            var lineRange = NSRange()
+            let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &lineRange)
+            let characters = layoutManager.characterRange(forGlyphRange: lineRange, actualGlyphRange: nil)
+            if (storage.string as NSString).substring(with: characters).contains("\u{FFFC}") {
+                imageLine = fragment
+            }
+            glyphIndex = NSMaxRange(lineRange)
+        }
+        guard let imageLine else {
+            failures.append("image attachment line fragment missing")
+            return failures
+        }
+        let extra = imageLine.height - imageSize.height
+        if extra > 40 {
+            failures.append("image line height must not include document y, got height=\(imageLine.height) extra=\(extra) originY=\(imageLine.origin.y)")
+        }
+        if imageLine.origin.y < 100 {
+            failures.append("self-check preceding text too short, originY=\(imageLine.origin.y)")
+        }
+        return failures
+    }
+
 }
 
 final class RemoteImageAttachmentCell: NSTextAttachmentCell {
@@ -734,7 +846,7 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
         self.onUpdate = onUpdate
         self.onPreview = onPreview
         super.init()
-        if let remote = URL(string: url), let cached = ImageFetcher.shared.cached(remote) {
+        if let remote = URL(string: url), let cached = ImageFetcher.shared.memoryCached(remote) {
             loaded = cached
             displaySize = ArticleImageMetrics.fitted(pixelSize: ArticleImageMetrics.pixelSize(of: cached), columnWidth: ReaderTheme.readerMaxWidth)
         } else {
@@ -782,12 +894,14 @@ final class RemoteImageAttachmentCell: NSTextAttachmentCell {
     }
 
     override func cellFrame(for textContainer: NSTextContainer, proposedLineFragment lineFrag: NSRect, glyphPosition position: NSPoint, characterIndex charIndex: Int) -> NSRect {
-        let maxWidth = max(lineFrag.width, 1)
+        let maxWidth = ArticleImageMetrics.sanitizedColumnWidth(lineFrag.width)
         lastLineWidth = maxWidth
         refreshDisplaySize(maxWidth: maxWidth)
-        // 返回值必须是文本容器坐标。y = 0 会把附件放到容器顶部，尺寸变大后就会盖住上文。
-        let x = lineFrag.origin.x + max(0, (maxWidth - displaySize.width) / 2)
-        return NSRect(x: x, y: lineFrag.origin.y, width: displaySize.width, height: displaySize.height)
+        // 返回值是相对于提议行框的局部坐标。排版器会把它换算成容器坐标再交给 draw(withFrame:)。
+        // 若把 y 写成 lineFrag.origin.y（容器坐标），行高会被加上图片在文中的位置，
+        // 图本身仍画在正确位置，但图下会出现随前文增长的大片空白。
+        let x = max(0, (maxWidth - displaySize.width) / 2)
+        return NSRect(x: x, y: 0, width: displaySize.width, height: displaySize.height)
     }
 
     private func refreshDisplaySize(maxWidth: CGFloat) {
@@ -1147,20 +1261,23 @@ struct ArticleCalloutBlockView: View {
 /// 记录阅读滚动位置，换字号时按内容高度比例恢复，避免回到篇首或重新加载文章。
 struct ReadingScrollPreserver: NSViewRepresentable {
     var token: String
+    var resetKey: String = ""
 
     func makeNSView(context: Context) -> ReadingScrollAnchorView {
         let view = ReadingScrollAnchorView()
         view.token = token
+        view.resetKey = resetKey
         return view
     }
 
     func updateNSView(_ view: ReadingScrollAnchorView, context: Context) {
-        view.apply(token: token)
+        view.apply(token: token, resetKey: resetKey)
     }
 }
 
 final class ReadingScrollAnchorView: NSView {
     var token = ""
+    var resetKey = ""
     private var lastOffset: CGFloat = 0
     private var lastHeight: CGFloat = 0
     private var observing: NSClipView?
@@ -1171,8 +1288,20 @@ final class ReadingScrollAnchorView: NSView {
         record()
     }
 
-    func apply(token newToken: String) {
+    func apply(token newToken: String, resetKey newResetKey: String) {
         startObserving()
+        // 换文章必须回到顶部。只按排版 token 记忆滚动时，上一篇的偏移会带到下一篇，
+        // 长文里很小的偏移就会把标题、来源和文首配图顶出可视区，滚动条却仍靠近顶部。
+        if resetKey != newResetKey {
+            resetKey = newResetKey
+            token = newToken
+            lastOffset = 0
+            lastHeight = 0
+            DispatchQueue.main.async { [weak self] in
+                self?.scrollToTop()
+            }
+            return
+        }
         if token != newToken {
             let offset = lastOffset
             let height = lastHeight
@@ -1183,6 +1312,22 @@ final class ReadingScrollAnchorView: NSView {
         } else {
             record()
         }
+    }
+
+    private func scrollToTop() {
+        guard let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let document = scroll.documentView
+        let flipped = clip.isFlipped || (document?.isFlipped ?? false)
+        let y: CGFloat
+        if flipped || document == nil {
+            y = 0
+        } else {
+            y = max(0, document!.bounds.maxY - clip.bounds.height)
+        }
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(clip)
+        record()
     }
 
     private func startObserving() {

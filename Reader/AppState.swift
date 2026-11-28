@@ -23,7 +23,7 @@ final class AppState {
     var refreshHint: String?
     var lastRefreshResult: RefreshResult?
     var lastFailures: [FeedFailure] = []
-    var calendarDay = Calendar.current.startOfDay(for: Date())
+    var calendarDay = ReaderCalendar.startOfDay()
     var listStabilityToken: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
     private var pendingRefreshIDs: Set<UUID>?
@@ -995,7 +995,6 @@ final class AppState {
     private func insertArticles(_ incoming: [Article]) {
         let fresh = incoming.filter { articleIndex[$0.id] == nil }
         guard !fresh.isEmpty else { return }
-        let calendar = Calendar.current
         var insertedVisible = false
         for article in fresh {
             let index = Self.insertionIndex(for: article, in: articles)
@@ -1009,7 +1008,7 @@ final class AppState {
             }
             if article.isStarred { smartCounts[.starred, default: 0] += 1 }
             if article.isLater { smartCounts[.later, default: 0] += 1 }
-            if calendar.isDateInToday(article.publishedAt) { smartCounts[.today, default: 0] += 1 }
+            if ReaderCalendar.isPublishedToday(article.publishedAt) { smartCounts[.today, default: 0] += 1 }
             if Self.matchesVisibleFilter(
                 article,
                 selection: selection,
@@ -1074,7 +1073,7 @@ final class AppState {
         case .smart(.all):
             return true
         case .smart(.today):
-            return Calendar.current.isDateInToday(article.publishedAt)
+            return ReaderCalendar.isPublishedToday(article.publishedAt)
         case .smart(.unread):
             return article.isUnread
         case .smart(.starred):
@@ -1093,10 +1092,9 @@ final class AppState {
     }
 
     func calendarDayDidChange() {
-        calendarDay = Calendar.current.startOfDay(for: Date())
+        calendarDay = ReaderCalendar.startOfDay()
         var today = 0
-        let calendar = Calendar.current
-        for article in articles where calendar.isDateInToday(article.publishedAt) {
+        for article in articles where ReaderCalendar.isPublishedToday(article.publishedAt) {
             today += 1
         }
         smartCounts[.today] = today
@@ -1161,7 +1159,6 @@ final class AppState {
         var starred = 0
         var later = 0
         var today = 0
-        let calendar = Calendar.current
         indexMap.reserveCapacity(articles.count)
         for (offset, article) in articles.enumerated() {
             indexMap[article.id] = offset
@@ -1172,7 +1169,7 @@ final class AppState {
             }
             if article.isStarred { starred += 1 }
             if article.isLater { later += 1 }
-            if calendar.isDateInToday(article.publishedAt) { today += 1 }
+            if ReaderCalendar.isPublishedToday(article.publishedAt) { today += 1 }
         }
         articlesByFeed = byFeed
         articleIndex = indexMap
@@ -1433,13 +1430,12 @@ final class AppState {
         selection: SidebarItem,
         searchText: String
     ) -> [Article] {
-        let calendar = Calendar.current
         var result: [Article]
         switch selection {
         case .smart(.all):
             result = articles
         case .smart(.today):
-            result = articles.filter { calendar.isDateInToday($0.publishedAt) }
+            result = articles.filter { ReaderCalendar.isPublishedToday($0.publishedAt) }
         case .smart(.unread):
             result = articles.filter(\.isUnread)
         case .smart(.starred):
@@ -1711,7 +1707,7 @@ enum ContentPipelineExercise {
         }
 
         log("ContentPipelineExercise start articles=\(appState.articles.count)")
-        let check = HTMLContent.selfCheck()
+        let check = HTMLContent.selfCheck() + ArticleImageMetrics.selfCheck()
         log("selfCheck failures=\(check.count)")
         for item in check { log("selfCheck fail: \(item)") }
 
@@ -1801,7 +1797,7 @@ enum ContentPipelineExercise {
         ]
         for (tag, raw, referer) in probes {
             guard let url = URL(string: raw) else { continue }
-            let cached = ImageFetcher.shared.cached(url) != nil
+            let cached = ImageFetcher.shared.memoryCached(url) != nil || ImageFetcher.shared.hasDiskCache(url)
             let started = CFAbsoluteTimeGetCurrent()
             let image = try? await ImageFetcher.shared.image(for: url, referer: referer, priority: .visible, force: true)
             let ms = (CFAbsoluteTimeGetCurrent() - started) * 1000

@@ -83,7 +83,7 @@ enum FeedParser {
                 url: url,
                 uniqueKey: id.isEmpty ? title : id,
                 author: author,
-                publishedAt: FeedDate.parse(firstNonEmpty(stringValue(item["date_published"]), stringValue(item["date_modified"]))),
+                publishedAt: FeedDate.parse(firstNonEmpty(stringValue(item["date_published"]), stringValue(item["published"]))),
                 excerpt: summary.isEmpty ? HTMLContent.excerpt(from: html) : HTMLContent.excerpt(from: summary),
                 contentHTML: html.isEmpty ? summary : html,
                 usedFullContentField: usedFull && !html.isEmpty,
@@ -136,17 +136,21 @@ enum FeedDate {
         if let date = iso.date(from: value) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        let formats = [
+        let zoned = [
             "EEE, dd MMM yyyy HH:mm:ss Z",
             "EEE, dd MMM yyyy HH:mm:ss zzz",
             "EEE, dd MMM yyyy HH:mm:ss z",
             "dd MMM yyyy HH:mm:ss Z",
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd'T'HH:mm:ssZ",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd"
+            "yyyy-MM-dd'T'HH:mm:ssZ"
         ]
-        for format in formats {
+        for format in zoned {
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = format
+            if let date = formatter.date(from: value) { return date }
+        }
+        // 无时区的日期按洛杉矶日历日解释，避免把「今天」判到相邻一天。
+        formatter.timeZone = ReaderCalendar.timeZone
+        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"] {
             formatter.dateFormat = format
             if let date = formatter.date(from: value) { return date }
         }

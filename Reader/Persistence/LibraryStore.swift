@@ -141,7 +141,7 @@ final class LibraryStore: Sendable {
                         title=excluded.title,
                         author=excluded.author,
                         url=excluded.url,
-                        published_at=COALESCE(excluded.published_at, articles.published_at),
+                        published_at=COALESCE(articles.published_at, excluded.published_at),
                         excerpt=excluded.excerpt,
                         updated_at=excluded.updated_at
                     """
@@ -324,7 +324,7 @@ final class LibraryStore: Sendable {
         if let html = row.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let storedImages = HTMLContent.imageCount(in: blocks)
             let htmlHasImages = html.range(of: "<img", options: .caseInsensitive) != nil
-            let needsCleanup = HTMLContent.storedBlocksNeedImageCleanup(blocks)
+            let needsCleanup = HTMLContent.storedBlocksNeedCleanup(blocks)
             if blocks.isEmpty || (htmlHasImages && storedImages == 0) || needsCleanup {
                 let parsed = HTMLContent.blocks(from: html, baseURL: row.url)
                 if HTMLContent.shouldReplaceStoredBlocks(stored: blocks, parsed: parsed) {
@@ -626,7 +626,7 @@ final class LibraryStore: Sendable {
                     title=excluded.title,
                     author=excluded.author,
                     url=excluded.url,
-                    published_at=COALESCE(excluded.published_at, articles.published_at),
+                    published_at=COALESCE(articles.published_at, excluded.published_at),
                     excerpt=excluded.excerpt,
                     updated_at=excluded.updated_at
                 """

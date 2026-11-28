@@ -277,6 +277,21 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 
 改动文件：`Reader/Feeds/HTMLContent.swift`、`Reader/Models/Models.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/Views/ArticleReaderView.swift`、`Reader/Theme.swift`、`BACKLOG.md`。未提交，未推送，未改 v0.1.0。
 
+#### 统一根因修复与验收（t369u，2026-11-28，太平洋时间约 12:17 AM PST）
+
+暂停新功能，在本地基线 `df628b0` 之上合并处理图片渲染/加载、正文清洗、历史文章时间与窗口回弹，不另开平行任务文档。完整记录见仓库根目录 `FIX_ACCEPTANCE.md`。未改 v0.1.0，未推送，未改列表行高（摘要 74 点 / 简洁 56 点）和工具栏未读入口。
+
+图片：`ArticleImageMetrics.sanitizedColumnWidth` 避免把 2 倍像素宽当成点宽；图片段落只保留段前 12–16 点间距。加载：主线程只走内存缓存，磁盘读取与解码放到后台，去重和 80 张 / 32MB 内存、250MB 磁盘、可见 4 路 / 预取 2 路的上限不变。正文：解析跳过导航/页眉页脚/广告容器，剥离文件名与导航残渣，展示时去掉与简介重复的首段；打开已存文章若仍含残渣则重洗。时间：JSON 不再把 `date_modified` 当发表时间，upsert 保留已有 `published_at`，「今天」按 America/Los_Angeles。窗口：`WindowPlacement` 不再在移动或改标题时夹原点，只在缩放结束时约束尺寸。
+
+验收：Debug 已写入项目 `.derivedData`，当前唯一实例 PID 78418（2026-11-28 12:11:49 AM Pacific）。后半段不再操作活窗口，故样本清单中须看画面的项目均标 **未验证**；资料库只读确认 OpenAI News 2024 文的发布时间仍为 2024 年。请在该窗口内按 `FIX_ACCEPTANCE.md` 的表格自行验收后再继续开发。
+
+改动文件：`Reader/Views/ArticleReaderView.swift`、`Reader/Views/Components.swift`、`Reader/Views/VideoListView.swift`、`Reader/Views/ReaderSplitView.swift`、`Reader/Theme.swift`、`Reader/Feeds/HTMLContent.swift`、`Reader/Feeds/FeedParser.swift`、`Reader/Feeds/LibraryImport.swift`、`Reader/Persistence/LibraryStore.swift`、`Reader/AppState.swift`、`FIX_ACCEPTANCE.md`、`BACKLOG.md`。未提交，未推送。
+
+续（同一晚，正-it之家《全新实景视图特斯拉 FSD…》）：用户截图里右侧几乎只有「小米汽车 世界模型 2.0」大图和空白，以为正文被清洗掉或串了广告。只读资料库表明这是同一篇文章的第二张图，16 块正文完整，清洗并未删除特斯拉导语和首图。根因是换文章时 `ReadingScrollPreserver` 仍沿用上一篇的滚动位置，长文中靠近顶部的偏移就会把标题和文首顶出可视区。已按文章 id 重置到顶部，并在换篇时关闭图片预览。活窗口验收见 `FIX_ACCEPTANCE.md`，本轮标为未验证。
+
+续（稍后，t374u，正文图下大片空白）：用户又指出很多文章正文里仍有大块无意义空白，并给出烧饼论坛 DediRock 黑五文（图与「官网 AFF」之间）和掘金幂等性文（「验票三部曲」标题被大片白顶到窗底，顶上一条细黑带）两张截图。这与上一则换文章滚动位置不是同一问题。两篇 `body_json` 在可见内容之间都没有空段落或 spacer；DediRock 定价图是完整的 499×267，掘金首图是完整的 726×732 深色架构图。根因是 `RemoteImageAttachmentCell.cellFrame` 使用了容器坐标 `y = lineFrag.origin.y`，TextKit 1 将其当作行框局部坐标并加进行高，图下空白大约等于该图在文中的位置。已改回 `y = 0`（相对提议行框）；离屏实验确认绘制位置仍正确，占位升高后不会盖住上文。增加 `ArticleImageMetrics.selfCheck()`。未回退换文章回顶、T-13 列表行或 T-17 工具栏未读。库内约 1141 篇「首图不在文首」的文章属于同一模式，详见 `FIX_ACCEPTANCE.md` 第 9 节。烧饼这篇另有 6 个 HTML5 未闭合的套餐表因 `parseTable` 收格条件过严被丢掉，那是内容缺失而非这块空白，本轮未改。
+
+
 ### 联动式分栏（Cascading Resize，2026-11-26，太平洋时间约 3:53 AM PST）
 
 任务：重新梳理三栏尺寸约束与拖拽联动。编号按用户约定：1 号线为窗口左边界，2 号线为订阅栏与内容列表之间，3 号线为内容列表与正文之间，4 号线为窗口右边界。要求向左拖 3 号线时，列表未到下限只动 3 号线；列表到下限后不再被压缩，2、3 号线同步左移并压缩侧栏；侧栏到迷你下限后两条线一起停住。反向拖动应连续、自然。文章、视频和未来的文档列表共用同一套规则。
@@ -296,6 +311,10 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 验收：`xcodebuild` Debug arm64 **成功**。`--exercise-split-drag`：`SplitDragExercise PASS cascade=true reverse=true layoutAligned=true minsHeld=true`。求解器覆盖 3 号线单独移动、列表触底后与 2 号线同步、侧栏到 76 后两条线同停、反向先恢复侧栏再放开列表；2 号线触底后推动 3 号线；窗口缩到最小宽度仍保住 76 / 280 / 360。实机 `setPosition` 后相邻栏对齐，列表不低于 280，侧栏不低于 76。本机无屏幕录制权限，不能代为截屏或亲手拖窗口。请在正在运行的窗口里再确认手感：单独拖 2、3 号线，触底后的联动与反向恢复，窗口缩放，迷你侧栏进出，以及文章/视频模式切换，不应出现文字裁切、图标重叠、分隔线残留或布局跳变。
 
 改动文件：`Reader/Theme.swift`、`Reader/Views/ReaderSplitView.swift`、`BACKLOG.md`。未改排版、视频会话、图片缓存或订阅源/文件夹管理。未推送。
+
+### 窗口移出屏幕后回弹（t369u，2026-11-28，太平洋时间约 12:17 AM PST）
+
+根因：`WindowPlacement.fit` 在 `didMove` 和标题 `applyChrome()` 时把窗口原点夹进 `visibleFrame`，拖出屏幕会被弹回。已改为只在缩放结束或屏幕变化时约束尺寸、不改原点，允许窗口部分留在屏幕外。最小尺寸与位置约束分开。分栏 `setPosition` 不应再带动整个窗口。活窗口中的真实拖动验收见 `FIX_ACCEPTANCE.md`，本轮标为未验证。
 
 ## 文章列表与正文排版（2026-11-26，太平洋时间约 2:50 AM PST）
 
@@ -459,6 +478,9 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 
 改动文件：`Reader/Theme.swift`、`Reader/Models/Models.swift`、`Reader/Views/ArticleListView.swift`、`Reader/Views/ArticleReaderView.swift`、`BACKLOG.md`。
 
+#### 正文清洗补充（t369u，2026-11-28，太平洋时间约 12:17 AM PST）
+
+补强现有提取路径，不另开任务、不用 AI 改写原文。解析跳过 `nav` / `header` / `footer` / 广告与分享容器；去掉导航残句和独立附件文件名；阅读区若已显示独立简介，则去掉重复的正文首段。打开已存文章时，若块里仍有残渣则按 `content_html` 重洗并写回。纯图片帖仍视为完整正文。活窗口中的 AIHOT 等样本见 `FIX_ACCEPTANCE.md`，本轮标为未验证。
 
 ## 阅读字体排版（T-5，2026-11-26，太平洋时间约 3:05 AM PST）
 
@@ -641,6 +663,8 @@ YouTube 能导入并拿到标题、作者、封面，但不能在应用内播放
 实测（真实库，`--exercise-feed-refresh`，太平洋时间约 6:22–6:26 AM PST）：刷新前 54 个源、5227 篇，上次刷新约在 2026-11-26 06:44 AM PST（已间隔约 23 小时）。第一次刷新：成功 46、失败 8、新增 711、耗时 217.70 秒，进程 RSS 161.4MB → 830.6MB，CPU 用户 42.71 秒 / 系统 1.33 秒。第二次：成功 50、其中 304 未修改 25、失败 4、新增 32、耗时 53.09 秒。选中文章与正文缓存保持。间隔门闩通过。仍失败的源包括长期 404 的 Bingo / Owen，以及当时 503 / 无条目的源，由退避处理。RSS 增量本身不代表活窗口里列表是否跳动，请在当前 Debug 窗口确认。
 
 未开新的并行任务，未推送，未改 v0.1.0。
+
+续（t369u，2026-11-28）：区分发表时间、更新时间和入库时间。JSON 不再用 `date_modified` 当作 `publishedAt`，入库保留已有 `published_at`，导入不再读 `og:updated_time`。「今天」按 America/Los_Angeles 的自然日过滤，只含当天发表的条目；重新抓取旧文不得改写成新发表。只读资料库可见 OpenAI News 2024 文仍保留 2024 发表时间。活窗口中的「今天」列表与自动刷新过程见 `FIX_ACCEPTANCE.md`，本轮标为未验证。未删除历史文章、收藏或笔记。
 
 ## 架构审查确认项（2026-11-26，t332u）
 

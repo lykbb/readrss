@@ -145,7 +145,7 @@ struct VideoThumbnail: View {
         }
         .task(id: url) {
             guard let remote = URL(string: url) else { return }
-            if let cached = ImageFetcher.shared.cached(remote) {
+            if let cached = ImageFetcher.shared.memoryCached(remote) {
                 image = cached
                 return
             }

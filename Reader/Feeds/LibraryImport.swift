@@ -223,7 +223,7 @@ enum WebPageExtractor {
             meta(html, names: ["author", "article:author", "og:article:author", "twitter:creator", "byl"]),
             ""
         )
-        let published = parseDate(meta(html, names: ["article:published_time", "og:updated_time", "pubdate", "date"]))
+        let published = parseDate(meta(html, names: ["article:published_time", "pubdate", "publishdate", "date"]))
         let cleaned = stripChrome(html)
         let content = bestContent(from: cleaned) ?? body(from: cleaned) ?? cleaned
         let excerpt = HTMLContent.excerpt(from: content)

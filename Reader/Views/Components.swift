@@ -154,7 +154,7 @@ struct ArticleImageBlock: View {
             failed = true
             return
         }
-        if let cached = ImageFetcher.shared.cached(remote) {
+        if let cached = ImageFetcher.shared.memoryCached(remote) {
             image = cached
             return
         }
@@ -225,25 +225,22 @@ final class ImageSession: @unchecked Sendable {
         lock.unlock()
     }
 
-    func cached(_ url: URL) -> NSImage? {
+    func memoryCached(_ url: URL) -> NSImage? {
         if let image = memory.object(forKey: url as NSURL) {
             touch(url)
             return image
         }
+        return nil
+    }
+
+    func hasDiskCache(_ url: URL) -> Bool {
         let key = Self.key(for: url)
-        lock.lock()
-        defer { lock.unlock() }
-        guard let record = records[key] else { return nil }
-        let file = folder.appendingPathComponent(record.fileName)
-        guard let data = try? Data(contentsOf: file), let image = NSImage(data: data) else {
-            records.removeValue(forKey: key)
-            indexDirty = true
-            return nil
-        }
-        records[key]?.accessedAt = Date().timeIntervalSince1970
-        indexDirty = true
-        memory.setObject(image, forKey: url as NSURL, cost: data.count)
-        return image
+        return syncLock { records[key] != nil }
+    }
+
+    /// 仅查内存缓存。磁盘读取与解码必须走 `image(for:)`，避免在主线程做 I/O。
+    func cached(_ url: URL) -> NSImage? {
+        memoryCached(url)
     }
 
     enum LoadPriority: Sendable {
@@ -252,9 +249,8 @@ final class ImageSession: @unchecked Sendable {
     }
 
     func image(for url: URL, referer: String, priority: LoadPriority = .visible, force: Bool = false) async throws -> NSImage? {
-        if let cached = cached(url) { return cached }
+        if let image = memoryCached(url) { return image }
         let key = Self.key(for: url)
-        if !force && isCoolingDown(key, priority: priority) { return nil }
         if force { clearFailure(key) }
         let task = scheduledDownload(url: url, referer: referer, key: key, priority: priority, force: force)
         defer { clearInflight(key) }
@@ -277,7 +273,7 @@ final class ImageSession: @unchecked Sendable {
             let key = Self.key(for: item.0)
             if seen.contains(key) { continue }
             seen.insert(key)
-            if cached(item.0) != nil { continue }
+            if memoryCached(item.0) != nil || hasDiskCache(item.0) { continue }
             unique.append(item)
         }
         guard !unique.isEmpty else { return }
@@ -322,10 +318,42 @@ final class ImageSession: @unchecked Sendable {
         if let http = response as? HTTPURLResponse, !(200..<400).contains(http.statusCode) {
             return nil
         }
-        guard !data.isEmpty, let image = NSImage(data: data), image.isValid, image.size.width > 0, image.size.height > 0 else {
+        guard !data.isEmpty else { return nil }
+        return await Self.decodeImage(data)
+    }
+
+    private static func decodeImage(_ data: Data) async -> (data: Data, image: NSImage)? {
+        await Task.detached(priority: .userInitiated) {
+            guard let image = NSImage(data: data), image.isValid, image.size.width > 0, image.size.height > 0 else {
+                return nil
+            }
+            return (data, image)
+        }.value
+    }
+
+    private func loadDiskCachedAsync(_ url: URL) async -> NSImage? {
+        if let image = memoryCached(url) { return image }
+        let key = Self.key(for: url)
+        let file: URL? = syncLock {
+            records[key].map { folder.appendingPathComponent($0.fileName) }
+        }
+        guard let file else { return nil }
+        let loaded = await Task.detached(priority: .userInitiated) { () -> (NSImage, Int)? in
+            guard let data = try? Data(contentsOf: file), let image = NSImage(data: data), image.isValid else {
+                return nil
+            }
+            return (image, data.count)
+        }.value
+        guard let loaded else {
+            syncLock {
+                records.removeValue(forKey: key)
+                indexDirty = true
+            }
             return nil
         }
-        return (data, image)
+        memory.setObject(loaded.0, forKey: url as NSURL, cost: loaded.1)
+        touch(url)
+        return loaded.0
     }
 
     private func store(data: Data, image: NSImage, url: URL, key: String) {
@@ -387,6 +415,12 @@ final class ImageSession: @unchecked Sendable {
             }
             let task = Task<NSImage?, Error> { [weak self] in
                 guard let self else { return nil }
+                if !force, let disk = await self.loadDiskCachedAsync(url) {
+                    return disk
+                }
+                if !force && self.isCoolingDown(key, priority: priority) {
+                    return nil
+                }
                 await self.acquire(priority)
                 defer { self.release(priority) }
                 return try await self.download(url: url, referer: referer, key: key, force: force)

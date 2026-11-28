@@ -645,6 +645,7 @@ enum TypographyExercise {
         guard CommandLine.arguments.contains("--exercise-typography") else { return }
         var failures = ReadingTypography.selfCheck()
         failures.append(contentsOf: HTMLContent.selfCheck())
+        failures.append(contentsOf: ArticleImageMetrics.selfCheck())
         if failures.isEmpty {
             FileHandle.standardError.write(Data("TypographyExercise ok body=15 title=25 lineHeight=1.5 spacing=12 width=760\n".utf8))
         } else {
